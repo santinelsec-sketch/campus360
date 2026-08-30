@@ -1,0 +1,110 @@
+{
+  "name": "campus360",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Campus360 - Gestion scolaire professionnelle",
+  "author": "Campus360",
+  "copyright": "Copyright © 2026 Campus360",
+  "main": "dist/main/main.js",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "electron:dev": "concurrently \"vite\" \"wait-on http://localhost:5173 && electron .\"",
+    "electron:build": "vite build && tsc -p tsconfig.electron.json && node scripts/make-electron-cjs.cjs && electron-builder",
+    "electron:publish": "electron-builder --win --publish always",
+    "typecheck": "tsc --noEmit"
+  },
+  "build": {
+    "appId": "com.campus360.app",
+    "productName": "Campus360",
+    "artifactName": "Campus360-${version}-${arch}-setup.${ext}",
+    "directories": {
+      "output": "release",
+      "buildResources": "public"
+    },
+    "files": [
+      "dist/**/*",
+      "node_modules/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "public/icon.ico",
+      "certificateFile": null,
+      "certificatePassword": null,
+      "signingHashAlgorithms": [
+        "sha256"
+      ],
+      "sign": null
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": true,
+      "allowElevation": true,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Campus360",
+      "installerIcon": "public/icon.ico",
+      "uninstallerIcon": "public/icon.ico",
+      "installerHeaderIcon": "public/icon.ico",
+      "license": "LICENSE.txt",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "Campus360-${version}-Setup.${ext}"
+    },
+    "portable": {
+      "artifactName": "Campus360-${version}-Portable.${ext}"
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "YOUR_GITHUB_USERNAME",
+      "repo": "campus360",
+      "releaseType": "release"
+    }
+  },
+  "dependencies": {
+    "argon2": "^0.40.1",
+    "better-sqlite3": "^11.0.0",
+    "crypto-js": "^4.2.0",
+    "electron-updater": "^6.8.9",
+    "jspdf": "^2.5.1",
+    "qrcode": "^1.5.3",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^6.26.0",
+    "uuid": "^10.0.0"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.8",
+    "@types/qrcode": "^1.5.5",
+    "@types/react": "^18.3.3",
+    "@types/react-dom": "^18.3.0",
+    "@types/uuid": "^10.0.0",
+    "@vitejs/plugin-react": "^4.3.1",
+    "autoprefixer": "^10.4.20",
+    "concurrently": "^8.2.2",
+    "electron": "^31.0.0",
+    "electron-builder": "^24.13.3",
+    "postcss": "^8.4.41",
+    "sharp": "^0.35.4",
+    "tailwindcss": "^3.4.9",
+    "typescript": "^5.5.4",
+    "vite": "^5.4.0",
+    "wait-on": "^7.2.0"
+  }
+}

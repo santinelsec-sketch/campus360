@@ -1,0 +1,1 @@
+export { BulletinsPage } from './BulletinsPage';

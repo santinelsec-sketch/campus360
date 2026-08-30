@@ -1,0 +1,10 @@
+export { WelcomeStep } from './WelcomeStep';
+export { EstablishmentTypeStep } from './EstablishmentTypeStep';
+export { SchoolInfoStep } from './SchoolInfoStep';
+export { SchoolUploadStep } from './SchoolUploadStep';
+export { DocumentPreviewStep } from './DocumentPreviewStep';
+export { CreateAccountStep } from './CreateAccountStep';
+export { EmailVerificationStep } from './EmailVerificationStep';
+export { SubscriptionStep } from './SubscriptionStep';
+export { PaymentActivationStep } from './PaymentActivationStep';
+export { OnboardingLayout } from './OnboardingLayout';

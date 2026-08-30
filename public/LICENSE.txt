@@ -1,0 +1,13 @@
+Campus360 License
+
+This application is provided for internal use by the owner and authorized users.
+
+Copyright (c) 2026 Campus360
+
+This software is distributed under a proprietary license for the Campus360 application.
+All rights reserved.
+
+The software may be used only under the terms of the valid Campus360 subscription
+and installation license associated with the purchaser or authorized institution.
+
+No redistribution, resale, or public sharing is permitted without prior written consent.
