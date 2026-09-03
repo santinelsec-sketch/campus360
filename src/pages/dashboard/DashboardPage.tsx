@@ -1,15 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { Card } from '../../components/ui/Card';
+import type { DashboardStats } from '../../types';
 
 interface DashboardPageProps {
   onNavigate: (page: string) => void;
-}
-
-interface Stats {
-  totalStudents: number;
-  totalStaff: number;
-  totalClasses: number;
-  absencesToday: number;
 }
 
 interface AuditLog {
@@ -21,7 +15,6 @@ interface AuditLog {
   user_name: string | null;
 }
 
-// ── Relative time helper ──────────────────────────────────────────────────
 function relativeTime(dateStr: string): string {
   const now = Date.now();
   const then = new Date(dateStr).getTime();
@@ -30,87 +23,15 @@ function relativeTime(dateStr: string): string {
   const diffH = Math.floor(diffMs / 3600000);
   const diffD = Math.floor(diffMs / 86400000);
 
-  if (diffMin < 1) return "A l'instant";
+  if (diffMin < 1) return "À l'instant";
   if (diffMin < 60) return `il y a ${diffMin} min`;
   if (diffH < 24) return `il y a ${diffH}h`;
   if (diffD < 30) return `il y a ${diffD}j`;
   return new Date(dateStr).toLocaleDateString('fr-FR');
 }
 
-// ── Action type to icon/description mapping ────────────────────────────────
-const ACTION_META: Record<string, { icon: React.ReactNode; label: string }> = {
-  student_create: {
-    icon: (
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
-        <circle cx="12" cy="7" r="4" />
-      </svg>
-    ),
-    label: 'Nouvel élève inscrit',
-  },
-  enrollment_create: {
-    icon: (
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
-        <rect x="8" y="2" width="8" height="4" rx="1" ry="1" />
-      </svg>
-    ),
-    label: 'Nouvelle inscription',
-  },
-  grade_create: {
-    icon: (
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" />
-      </svg>
-    ),
-    label: 'Notes saisies',
-  },
-  bulletin_generated: {
-    icon: (
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-        <polyline points="14 2 14 8 20 8" />
-        <line x1="16" y1="13" x2="8" y2="13" />
-        <line x1="16" y1="17" x2="8" y2="17" />
-      </svg>
-    ),
-    label: 'Bulletin généré',
-  },
-  payment_create: {
-    icon: (
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-        <rect x="1" y="4" width="22" height="16" rx="2" ry="2" />
-        <line x1="1" y1="10" x2="23" y2="10" />
-      </svg>
-    ),
-    label: 'Paiement enregistré',
-  },
-  class_create: {
-    icon: (
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-        <polygon points="12 2 2 7 12 12 22 7 12 2" />
-        <polyline points="2 17 12 22 22 17" />
-        <polyline points="2 12 12 17 22 12" />
-      </svg>
-    ),
-    label: 'Classe créée',
-  },
-};
-
-function getActivityMeta(action: string): { icon: React.ReactNode; label: string } {
-  return ACTION_META[action] ?? {
-    icon: (
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-        <circle cx="12" cy="12" r="10" />
-        <polyline points="12 6 12 12 16 14" />
-      </svg>
-    ),
-    label: action,
-  };
-}
-
 export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
-  const [stats, setStats] = useState<Stats | null>(null);
+  const [stats, setStats] = useState<DashboardStats | null>(null);
   const [schoolName, setSchoolName] = useState<string>('');
   const [academicYear, setAcademicYear] = useState<string>('');
   const [adminName, setAdminName] = useState<string>('Administrateur');
@@ -120,29 +41,24 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
   useEffect(() => {
     const loadData = async () => {
       try {
-        // Admin name from localStorage
         const storedName = localStorage.getItem('admin_name');
         if (storedName) setAdminName(storedName);
 
-        // Stats (data is unwrapped by the preload)
-        const stats = await window.campusAPI?.app?.getStats();
-        if (stats) {
-          setStats(stats as Stats);
+        const resStats = await window.campusAPI?.app?.getStats() as { success: boolean; data: DashboardStats };
+        if (resStats?.data) {
+          setStats(resStats.data);
         }
 
-        // School info
-        const schoolData = (await window.campusAPI?.school?.get()) as
-          | (Record<string, unknown> & { academic_year?: Record<string, string> })
-          | null
-          | undefined;
-        if (schoolData) {
-          setSchoolName(schoolData.name as string);
-          setAcademicYear(schoolData.academic_year?.year ?? '');
+        const schoolData = (await window.campusAPI?.school?.get()) as any;
+        if (schoolData?.data) {
+          setSchoolName(schoolData.data.name as string);
+          setAcademicYear(schoolData.data.academic_year || '2024-2025');
         }
 
-        // Audit logs
-        const logs = (await window.campusAPI?.audit?.getLogs(10)) as unknown;
-        setLogs(Array.isArray(logs) ? (logs as AuditLog[]) : []);
+        const logsRes = await window.campusAPI?.audit?.getLogs(8) as any;
+        if (logsRes?.data && Array.isArray(logsRes.data)) {
+          setLogs(logsRes.data);
+        }
       } catch (err) {
         console.error('Failed to load dashboard data:', err);
       } finally {
@@ -153,194 +69,201 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
     loadData();
   }, []);
 
-  // ── Stat card data ───────────────────────────────────────────────────────
   const statCards = [
     {
-      label: 'Élèves',
+      label: 'Élèves inscrits',
       value: stats?.totalStudents ?? 0,
       color: 'text-blue-600',
       bg: 'bg-blue-50',
-      icon: (
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-          <circle cx="9" cy="7" r="4" />
-          <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
-          <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-        </svg>
-      ),
+      icon: '👨‍🎓',
+      page: 'students',
     },
     {
-      label: 'Personnel',
-      value: stats?.totalStaff ?? 0,
-      color: 'text-green-600',
-      bg: 'bg-green-50',
-      icon: (
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
-          <circle cx="12" cy="7" r="4" />
-        </svg>
-      ),
-    },
-    {
-      label: 'Classes',
+      label: 'Classes actives',
       value: stats?.totalClasses ?? 0,
       color: 'text-navy-700',
       bg: 'bg-navy-50',
-      icon: (
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-          <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
-          <line x1="8" y1="21" x2="16" y2="21" />
-          <line x1="12" y1="17" x2="12" y2="21" />
-        </svg>
-      ),
+      icon: '🏫',
+      page: 'classes',
     },
     {
-      label: "Absences aujourd'hui",
+      label: 'Enseignants',
+      value: stats?.totalTeachers ?? stats?.totalStaff ?? 0,
+      color: 'text-purple-600',
+      bg: 'bg-purple-50',
+      icon: '👨‍🏫',
+      page: 'teachers',
+    },
+    {
+      label: 'Total Encaissé (FCFA)',
+      value: (stats?.totalPayments ?? 0).toLocaleString('fr-FR'),
+      color: 'text-emerald-600',
+      bg: 'bg-emerald-50',
+      icon: '💰',
+      page: 'payments',
+    },
+    {
+      label: "Absences du jour",
       value: stats?.absencesToday ?? 0,
       color: 'text-amber-600',
       bg: 'bg-amber-50',
-      icon: (
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-          <circle cx="12" cy="12" r="10" />
-          <polyline points="12 6 12 12 16 14" />
-        </svg>
-      ),
+      icon: '⏱',
+      page: 'attendance',
+    },
+    {
+      label: 'Taux de réussite global',
+      value: `${stats?.passRate ?? 0} %`,
+      color: 'text-indigo-600',
+      bg: 'bg-indigo-50',
+      icon: '🏆',
+      page: 'statistics',
     },
   ];
 
-  // ── Quick actions ───────────────────────────────────────────────────────
   const quickActions = [
-    {
-      label: 'Ajouter un élève',
-      page: 'students',
-      icon: (
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-          <circle cx="8.5" cy="7" r="4" />
-          <line x1="20" y1="8" x2="20" y2="14" />
-          <line x1="23" y1="11" x2="17" y2="11" />
-        </svg>
-      ),
-    },
-    {
-      label: 'Créer une classe',
-      page: 'classes',
-      icon: (
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-          <polygon points="12 2 2 7 12 12 22 7 12 2" />
-          <polyline points="2 17 12 22 22 17" />
-          <polyline points="2 12 12 17 22 12" />
-        </svg>
-      ),
-    },
-    {
-      label: 'Saisir les notes',
-      page: 'grades',
-      icon: (
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" />
-        </svg>
-      ),
-    },
-    {
-      label: 'Générer un bulletin',
-      page: 'bulletins',
-      icon: (
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-          <polyline points="14 2 14 8 20 8" />
-          <line x1="16" y1="13" x2="8" y2="13" />
-          <line x1="16" y1="17" x2="8" y2="17" />
-        </svg>
-      ),
-    },
+    { label: 'Inscrire un élève', page: 'students', icon: '👨‍🎓' },
+    { label: 'Créer une classe', page: 'classes', icon: '🏫' },
+    { label: 'Saisir les notes', page: 'grades', icon: '📝' },
+    { label: 'Appel / Absences', page: 'attendance', icon: '🚫' },
+    { label: 'Encaisser paiement', page: 'payments', icon: '💰' },
+    { label: 'Cartes scolaires', page: 'cards', icon: '🪪' },
+    { label: 'Générer bulletins', page: 'bulletins', icon: '📄' },
+    { label: 'Emploi du temps', page: 'timetable', icon: '📅' },
   ];
 
   return (
-    <div className="space-y-6">
-      {/* ── Title section ─────────────────────────────────────────────────── */}
-      <div>
-        <h1 className="text-2xl font-bold text-gray-900">Tableau de bord</h1>
-        <p className="mt-1 text-sm text-gray-500">
-          Bienvenue, {adminName}
-        </p>
-        {(schoolName || academicYear) && (
-          <p className="mt-0.5 text-xs text-campus-gray-dark">
-            {schoolName}{schoolName && academicYear ? ' · ' : ''}{academicYear}
+    <div className="p-6 space-y-6">
+      {/* Welcome Banner */}
+      <div className="bg-gradient-to-r from-campus-blue via-slate-900 to-slate-800 rounded-2xl p-6 text-white shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div>
+          <span className="px-2.5 py-1 rounded-full bg-white/10 text-emerald-400 text-xs font-semibold">
+            Mode Hors Ligne Activé · Sécurisé
+          </span>
+          <h1 className="text-2xl font-bold mt-2">Bonjour, {adminName}</h1>
+          <p className="text-sm text-white/70 mt-0.5">
+            {schoolName || 'Établissement Scolaire'} {academicYear ? `· Année ${academicYear}` : ''}
           </p>
-        )}
+        </div>
+
+        <div className="flex items-center gap-3">
+          <button
+            onClick={() => onNavigate('statistics')}
+            className="px-4 py-2 bg-white/10 hover:bg-white/20 text-white rounded-lg text-xs font-bold transition-colors cursor-pointer"
+          >
+            📊 Voir les statistiques
+          </button>
+          <button
+            onClick={() => onNavigate('settings')}
+            className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition-colors shadow-sm cursor-pointer"
+          >
+            ⚙️ Paramètres
+          </button>
+        </div>
       </div>
 
-      {/* ── Stats grid ────────────────────────────────────────────────────── */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        {statCards.map((stat) => (
-          <Card key={stat.label} className="flex items-center gap-4">
-            <div className={`w-12 h-12 rounded-lg ${stat.bg} ${stat.color} flex items-center justify-center shrink-0`}>
-              {stat.icon}
+      {/* Alerts Section */}
+      {stats?.alerts && stats.alerts.length > 0 && (
+        <div className="space-y-2">
+          {stats.alerts.map(alert => (
+            <div
+              key={alert.id}
+              className={`p-4 rounded-xl border flex items-start gap-3 text-xs ${
+                alert.type === 'error'
+                  ? 'bg-rose-50 border-rose-200 text-rose-800'
+                  : 'bg-amber-50 border-amber-200 text-amber-800'
+              }`}
+            >
+              <span className="text-base font-bold">
+                {alert.type === 'error' ? '⚠️' : '🔔'}
+              </span>
+              <div className="flex-1">
+                <p className="font-bold text-sm">{alert.title}</p>
+                <p className="mt-0.5">{alert.message}</p>
+              </div>
             </div>
-            <div>
-              <p className="text-3xl font-bold text-gray-900">
+          ))}
+        </div>
+      )}
+
+      {/* 6 Key Stats Grid */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        {statCards.map((stat) => (
+          <div
+            key={stat.label}
+            onClick={() => onNavigate(stat.page)}
+            className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm hover:border-slate-300 transition-all cursor-pointer flex items-center justify-between group"
+          >
+            <div className="space-y-1">
+              <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">{stat.label}</p>
+              <p className="text-2xl font-extrabold text-slate-800">
                 {loading ? '—' : stat.value}
               </p>
-              <p className="text-sm text-gray-500">{stat.label}</p>
             </div>
-          </Card>
+            <div className={`w-12 h-12 rounded-xl ${stat.bg} flex items-center justify-center text-xl shrink-0 group-hover:scale-110 transition-transform`}>
+              {stat.icon}
+            </div>
+          </div>
         ))}
       </div>
 
-      {/* ── Quick actions ─────────────────────────────────────────────────── */}
-      <div>
-        <h2 className="text-lg font-semibold text-gray-900 mb-3">Actions rapides</h2>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+      {/* Quick Action Shortcuts */}
+      <div className="space-y-3">
+        <h2 className="text-sm font-bold text-slate-700 uppercase tracking-wider">
+          Accès Rapide aux Modules
+        </h2>
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
           {quickActions.map((action) => (
-            <Card
+            <button
               key={action.label}
-              hover
               onClick={() => onNavigate(action.page)}
-              className="flex flex-col items-center gap-2 py-5 text-center"
+              className="bg-white p-3 rounded-xl border border-slate-200 hover:border-blue-400 hover:shadow-md transition-all flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer group"
             >
-              <div className="w-10 h-10 rounded-lg bg-campus-blue/10 text-campus-blue flex items-center justify-center">
-                {action.icon}
-              </div>
-              <span className="text-sm font-medium text-gray-700">{action.label}</span>
-            </Card>
+              <span className="text-2xl group-hover:scale-110 transition-transform">{action.icon}</span>
+              <span className="text-[11px] font-semibold text-slate-700 leading-tight">{action.label}</span>
+            </button>
           ))}
         </div>
       </div>
 
-      {/* ── Recent activities ─────────────────────────────────────────────── */}
-      <div>
-        <h2 className="text-lg font-semibold text-gray-900 mb-3">Activités récentes</h2>
-        <Card padding="none">
-          {logs.length === 0 ? (
-            <div className="px-6 py-10 text-center text-sm text-gray-400">
-              Aucune activité récente.
-            </div>
-          ) : (
-            <ul className="divide-y divide-gray-100">
-              {logs.map((log) => {
-                const meta = getActivityMeta(log.action);
-                return (
-                  <li key={log.id} className="flex items-center gap-3 px-6 py-3.5">
-                    <div className="w-9 h-9 rounded-lg bg-gray-50 text-gray-500 flex items-center justify-center shrink-0">
-                      {meta.icon}
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="text-sm text-gray-800">{meta.label}</p>
-                      {log.details && (
-                        <p className="text-xs text-gray-400 truncate">{log.details}</p>
-                      )}
-                    </div>
-                    <span className="text-xs text-gray-400 whitespace-nowrap shrink-0">
-                      {relativeTime(log.created_at)}
+      {/* Recent Activity Log */}
+      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden space-y-0">
+        <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
+          <h2 className="text-sm font-bold text-slate-800 uppercase tracking-wider">
+            Journal des Activités Récentes (Audit Log)
+          </h2>
+          <span className="text-xs text-slate-400">En direct</span>
+        </div>
+
+        {logs.length === 0 ? (
+          <div className="p-8 text-center text-slate-400 text-xs italic">
+            Aucune activité enregistrée pour le moment.
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {logs.map((log) => (
+              <div key={log.id} className="px-6 py-3.5 flex items-center justify-between text-xs hover:bg-slate-50 transition-colors">
+                <div className="flex items-center gap-3">
+                  <span className="w-2 h-2 rounded-full bg-blue-500"></span>
+                  <div>
+                    <span className="font-bold text-slate-800 capitalize">
+                      {log.action.replace('_', ' ')}
                     </span>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </Card>
+                    {log.details && (
+                      <span className="text-slate-500 ml-2 text-[11px]">
+                        ({log.details})
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="text-slate-400 text-[11px] whitespace-nowrap">
+                  {relativeTime(log.created_at)}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );
 };
+

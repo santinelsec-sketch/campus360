@@ -1,13 +1,35 @@
-import { app, BrowserWindow, ipcMain, dialog, shell } from 'electron';
-import { autoUpdater } from 'electron-updater';
+import dotenv from 'dotenv';
 import path from 'path';
 import fs from 'fs';
+
+// Load .env configuration ONLY in Main Process with fallback candidate locations
+function loadEnvironment(): void {
+  const possiblePaths = [
+    path.join(process.cwd(), '.env'),
+    path.join(__dirname, '../../.env'),
+    path.join(__dirname, '../.env'),
+    path.join(__dirname, '.env'),
+    process.resourcesPath ? path.join(process.resourcesPath, '.env') : '',
+  ].filter(Boolean);
+
+  for (const envPath of possiblePaths) {
+    if (fs.existsSync(envPath)) {
+      dotenv.config({ path: envPath, override: false });
+      break;
+    }
+  }
+}
+loadEnvironment();
+
+import { app, BrowserWindow, ipcMain, dialog, shell } from 'electron';
+import { autoUpdater } from 'electron-updater';
 import { initDatabase } from '../database/schema';
 import { getDatabase, closeDatabase } from '../database/connection';
 import { registerAllHandlers } from './ipc-handlers';
 import { registerLicenseHandlers } from './license-ipc';
 import licenseManager from './license-manager';
 import backupManager from './backup-manager';
+import { isResendConfigured, verifyResendConfiguration } from './email-service';
 
 let mainWindow: BrowserWindow | null = null;
 
@@ -18,6 +40,8 @@ function setupAutoUpdater() {
   }
 
   autoUpdater.disableWebInstaller = true;
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
 
   autoUpdater.on('checking-for-update', () => {
     console.log('Vérification des mises à jour...');
@@ -40,13 +64,29 @@ function setupAutoUpdater() {
   });
 
   autoUpdater.on('update-downloaded', () => {
-    console.log('Mise à jour téléchargée, installation en cours...');
-    autoUpdater.quitAndInstall(true, true);
+    console.log('Mise à jour téléchargée, en attente de confirmation utilisateur...');
+    dialog.showMessageBox({
+      type: 'info',
+      title: 'Mise à jour disponible',
+      message: 'Une nouvelle version de Campus360 est disponible. Voulez-vous redémarrer maintenant pour l\'installer ?',
+      buttons: ['Redémarrer maintenant', 'Plus tard'],
+      defaultId: 0,
+      cancelId: 1,
+    }).then(({ response }) => {
+      if (response === 0) {
+        autoUpdater.quitAndInstall();
+      } else {
+        console.log('Mise à jour reportée — installation automatique au prochain arrêt.');
+      }
+    });
   });
 
   autoUpdater.setFeedURL({
-    provider: 'generic',
-    url: 'https://updates.campus360.app',
+    provider: 'github',
+    owner: 'santinelsec-sketch',
+    repo: 'campus360',
+    private: false,
+    releaseType: 'release',
   });
 
   autoUpdater.checkForUpdatesAndNotify();
@@ -99,6 +139,21 @@ app.whenReady().then(() => {
   setupAutoUpdater();
   
   createWindow();
+
+  // Vérifier la configuration Resend au démarrage (sans bloquer le lancement)
+  if (isResendConfigured()) {
+    verifyResendConfiguration().then((res) => {
+      if (res.success) {
+        console.log('[EmailService] ✅ Configuration Resend prête.');
+      } else {
+        console.warn(`[EmailService] ⚠️ Vérification Resend : ${res.error}`);
+      }
+    }).catch(() => {
+      console.warn('[EmailService] ⚠️ Impossible de vérifier la configuration Resend.');
+    });
+  } else {
+    console.log('[EmailService] ℹ️ Resend non configuré (RESEND_API_KEY absente dans .env - mode dev/fallback actif).');
+  }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

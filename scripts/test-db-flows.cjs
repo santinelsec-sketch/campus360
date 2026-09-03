@@ -85,9 +85,9 @@ db.prepare(
   `INSERT INTO grades (id, student_id, subject_id, period_id, value, created_at, updated_at)
    VALUES (?, ?, ?, ?, ?, datetime('now'), datetime('now'))`
 ).run('g-1', 'stu-old', 'sub-1', 'gp-1', 15.5);
-assert(true, 'note insérée (FK grade_periods OK)');
-
-const v = db.prepare('SELECT MAX(version) AS v FROM schema_version').get();
-console.log('schema_version =', v.v);
-fs.rmSync(tmp, { recursive: true, force: true });
+const { closeDatabase } = require(path.join(__dirname, '..', 'dist', 'database', 'connection.js'));
+closeDatabase();
+try {
+  fs.rmSync(tmp, { recursive: true, force: true });
+} catch {}
 console.log('DONE');

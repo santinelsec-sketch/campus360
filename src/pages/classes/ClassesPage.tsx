@@ -10,6 +10,8 @@ import {
   SearchInput,
   useToast,
 } from '../../components/ui';
+import { generateClassStudentListPdf } from '../../services/pdf-generator';
+import type { Staff, School } from '../../types';
 
 interface ClassesPageProps {
   onNavigate?: (page: string) => void;
@@ -20,6 +22,9 @@ interface ClassRecord {
   name: string;
   level: string | null;
   division: string | null;
+  series: string | null;
+  main_teacher_id: string | null;
+  main_teacher_name: string | null;
   capacity: number | null;
   student_count: number;
   established_at: string | null;
@@ -31,6 +36,8 @@ interface StudentInClass {
   first_name: string;
   last_name: string;
   status: string;
+  gender: string | null;
+  phone: string | null;
 }
 
 const COLLEGE_LEVELS = [
@@ -46,25 +53,36 @@ const LYCEE_LEVELS = [
   { value: 'Terminale', label: 'Terminale' },
 ];
 
+const SERIES_OPTIONS = [
+  { value: '', label: 'Aucune série (Tronc commun)' },
+  { value: 'A', label: 'Série A (Littéraire)' },
+  { value: 'C', label: 'Série C (Scientifique Math)' },
+  { value: 'D', label: 'Série D (Sciences Expérimentales)' },
+  { value: 'TI', label: 'Série TI (Technologies & Info)' },
+  { value: 'G', label: 'Série G (Tertiaire / Économie)' },
+];
+
 const EMPTY_FORM = {
   level: '',
   division: '',
+  series: '',
+  main_teacher_id: '',
   capacity: '',
 };
 
 export const ClassesPage: React.FC<ClassesPageProps> = () => {
   const { showToast } = useToast();
 
-  // ── Data state ──────────────────────────────────────────────────────────
   const [classes, setClasses] = useState<ClassRecord[]>([]);
+  const [teachers, setTeachers] = useState<Staff[]>([]);
+  const [school, setSchool] = useState<School | null>(null);
   const [establishmentType, setEstablishmentType] = useState<string>('COLLEGE');
   const [loading, setLoading] = useState(true);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
-  // ── Filters ─────────────────────────────────────────────────────────────
   const [search, setSearch] = useState('');
   const [filterLevel, setFilterLevel] = useState('');
 
-  // ── Modals ──────────────────────────────────────────────────────────────
   const [showFormModal, setShowFormModal] = useState(false);
   const [showDetailModal, setShowDetailModal] = useState(false);
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
@@ -72,42 +90,44 @@ export const ClassesPage: React.FC<ClassesPageProps> = () => {
   const [viewingClass, setViewingClass] = useState<ClassRecord | null>(null);
   const [deletingClass, setDeletingClass] = useState<ClassRecord | null>(null);
 
-  // ── Detail state ────────────────────────────────────────────────────────
   const [classStudents, setClassStudents] = useState<StudentInClass[]>([]);
   const [loadingStudents, setLoadingStudents] = useState(false);
 
-  // ── Form state ──────────────────────────────────────────────────────────
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
 
-  // ── Level options based on establishment type ────────────────────────────
   const levelOptions = establishmentType === 'LYCEE' ? LYCEE_LEVELS : COLLEGE_LEVELS;
 
-  // ── Auto-generated class name ───────────────────────────────────────────
   const generatedName = useMemo(() => {
     if (form.level && form.division) {
-      return `${form.level} ${form.division}`;
+      const seriesPart = form.series ? ` ${form.series}` : '';
+      return `${form.level}${seriesPart} ${form.division}`.trim();
     }
     return '';
-  }, [form.level, form.division]);
+  }, [form.level, form.division, form.series]);
 
-  // ── Load data ───────────────────────────────────────────────────────────
   const loadClasses = useCallback(async () => {
     setLoading(true);
     try {
-      const school = (await window.campusAPI?.db?.get(
-        `SELECT type FROM schools LIMIT 1`
-      )) as { type: string } | null;
-      if (school?.type) setEstablishmentType(school.type);
+      if (window.campusAPI?.school) {
+        const resS = await window.campusAPI.school.get() as any;
+        if (resS?.data) {
+          setSchool(resS.data);
+          if (resS.data.type) setEstablishmentType(resS.data.type);
+        }
+      }
 
-      const rows = (await window.campusAPI?.db?.all(
-        `SELECT c.*,
-          (SELECT COUNT(*) FROM students s WHERE s.class_id = c.id AND s.status = 'active') AS student_count
-         FROM classes c
-         ORDER BY c.name`
-      )) as ClassRecord[] ?? [];
+      if (window.campusAPI?.teacher) {
+        const resT = await window.campusAPI.teacher.getAll();
+        const data = Array.isArray(resT) ? resT : (resT as any)?.data;
+        if (data) setTeachers(data);
+      }
 
-      setClasses(rows);
+      if (window.campusAPI?.class) {
+        const resC = await window.campusAPI.class.getAll();
+        const data = Array.isArray(resC) ? resC : (resC as any)?.data;
+        if (data) setClasses(data);
+      }
     } catch (err) {
       console.error('Failed to load classes:', err);
     } finally {
@@ -119,16 +139,15 @@ export const ClassesPage: React.FC<ClassesPageProps> = () => {
     loadClasses();
   }, [loadClasses]);
 
-  // ── Load students for class detail ───────────────────────────────────────
   const loadClassStudents = useCallback(async (classId: string) => {
     setLoadingStudents(true);
     try {
       const rows = (await window.campusAPI?.db?.all(
-        `SELECT id, matricule, first_name, last_name, status
+        `SELECT id, matricule, first_name, last_name, gender, phone, status
          FROM students
          WHERE class_id = ? AND status = 'active'
          ORDER BY last_name, first_name`,
-        [classId]
+        classId
       )) as StudentInClass[] ?? [];
       setClassStudents(rows);
     } catch (err) {
@@ -139,7 +158,46 @@ export const ClassesPage: React.FC<ClassesPageProps> = () => {
     }
   }, []);
 
-  // ── Filtered data ───────────────────────────────────────────────────────
+  const handleExportRosterPdf = async () => {
+    if (!viewingClass || classStudents.length === 0) return;
+    setExportingPdf(true);
+    try {
+      const buffer = await generateClassStudentListPdf(
+        {
+          name: school?.name || 'Établissement Campus360',
+          address: school?.address || 'N\'Djamena, Tchad',
+          phone: school?.phone || '',
+          academicYear: school?.academic_year || '2024-2025',
+          logo: school?.logo_path || undefined,
+        },
+        viewingClass.name,
+        classStudents.map(s => ({
+          matricule: s.matricule,
+          lastName: s.last_name,
+          firstName: s.first_name,
+          gender: s.gender || '—',
+          phone: s.phone || '—',
+        }))
+      );
+
+      if (buffer) {
+        const blob = new Blob([buffer as any], { type: 'application/pdf' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `liste-eleves-${viewingClass.name.replace(/\s+/g, '_')}.pdf`;
+        a.click();
+        URL.revokeObjectURL(url);
+        showToast('Liste d\'élèves exportée en PDF.', 'success');
+      }
+    } catch (err) {
+      console.error('Error generating class roster PDF:', err);
+      showToast('Erreur lors de l\'export PDF.', 'error');
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
   const filtered = useMemo(() => {
     let result = classes;
     if (filterLevel) {
@@ -150,13 +208,13 @@ export const ClassesPage: React.FC<ClassesPageProps> = () => {
       result = result.filter(
         (c) =>
           c.name.toLowerCase().includes(q) ||
-          (c.level ?? '').toLowerCase().includes(q)
+          (c.level ?? '').toLowerCase().includes(q) ||
+          (c.main_teacher_name ?? '').toLowerCase().includes(q)
       );
     }
     return result;
   }, [classes, filterLevel, search]);
 
-  // ── Form helpers ────────────────────────────────────────────────────────
   const updateField = (field: string, value: string) => {
     setForm((prev) => ({ ...prev, [field]: value }));
   };
@@ -172,6 +230,8 @@ export const ClassesPage: React.FC<ClassesPageProps> = () => {
     setForm({
       level: cls.level ?? '',
       division: cls.division ?? '',
+      series: cls.series ?? '',
+      main_teacher_id: cls.main_teacher_id ?? '',
       capacity: cls.capacity != null ? String(cls.capacity) : '',
     });
     setShowFormModal(true);
@@ -188,10 +248,9 @@ export const ClassesPage: React.FC<ClassesPageProps> = () => {
     setShowDeleteDialog(true);
   };
 
-  // ── Save class ──────────────────────────────────────────────────────────
   const handleSave = async () => {
     if (!generatedName) {
-      showToast('Veuillez remplir le niveau et la division.', 'error');
+      showToast('Veuillez renseigner le niveau et la division.', 'error');
       return;
     }
     setSaving(true);
@@ -200,6 +259,8 @@ export const ClassesPage: React.FC<ClassesPageProps> = () => {
         name: generatedName,
         level: form.level,
         division: form.division,
+        series: form.series || null,
+        main_teacher_id: form.main_teacher_id || null,
         capacity: form.capacity ? Number(form.capacity) : null,
       };
 
@@ -220,7 +281,6 @@ export const ClassesPage: React.FC<ClassesPageProps> = () => {
     }
   };
 
-  // ── Delete class ────────────────────────────────────────────────────────
   const handleDelete = async () => {
     if (!deletingClass) return;
     try {
@@ -235,12 +295,16 @@ export const ClassesPage: React.FC<ClassesPageProps> = () => {
     }
   };
 
-  // ── Render ──────────────────────────────────────────────────────────────
   return (
     <div className="space-y-6">
       {/* Header */}
       <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold text-gray-900">Classes</h1>
+        <div>
+          <h1 className="text-2xl font-bold text-gray-900">Classes</h1>
+          <p className="text-xs text-gray-500 mt-0.5">
+            Gestion des divisions pédagogiques, séries et professeurs principaux
+          </p>
+        </div>
         <Button onClick={openAddModal}>Créer une classe</Button>
       </div>
 
@@ -249,7 +313,7 @@ export const ClassesPage: React.FC<ClassesPageProps> = () => {
         <SearchInput
           value={search}
           onChange={setSearch}
-          placeholder="Rechercher une classe..."
+          placeholder="Rechercher une classe, professeur..."
           className="max-w-xs"
         />
         <Select
@@ -266,7 +330,7 @@ export const ClassesPage: React.FC<ClassesPageProps> = () => {
       {/* Class Cards Grid */}
       {loading ? (
         <div className="text-center py-16 text-gray-400">
-          <p>Chargement...</p>
+          <p>Chargement des classes...</p>
         </div>
       ) : filtered.length === 0 ? (
         <div className="text-center py-16 text-gray-400">
@@ -287,17 +351,16 @@ export const ClassesPage: React.FC<ClassesPageProps> = () => {
                 onClick={() => openDetail(cls)}
                 className="relative group"
               >
-                {/* Actions overlay */}
                 <div className="absolute top-3 right-3 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity duration-150">
                   <button
                     onClick={(e) => {
                       e.stopPropagation();
                       openEditModal(cls);
                     }}
-                    className="p-1.5 rounded-md bg-white border border-gray-200 text-gray-500 hover:text-campus-blue hover:border-campus-blue/30 transition-colors"
+                    className="p-1.5 rounded-md bg-white border border-gray-200 text-gray-500 hover:text-campus-blue transition-colors cursor-pointer"
                     title="Modifier"
                   >
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                       <path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7" />
                       <path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z" />
                     </svg>
@@ -307,13 +370,12 @@ export const ClassesPage: React.FC<ClassesPageProps> = () => {
                       e.stopPropagation();
                       openDeleteDialog(cls);
                     }}
-                    className="p-1.5 rounded-md bg-white border border-gray-200 text-gray-500 hover:text-red-600 hover:border-red-300 transition-colors"
+                    className="p-1.5 rounded-md bg-white border border-gray-200 text-gray-500 hover:text-red-600 transition-colors cursor-pointer"
                     title="Supprimer"
                   >
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                       <polyline points="3,6 5,6 21,6" />
                       <path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6" />
-                      <path d="M10 11v6M14 11v6" />
                     </svg>
                   </button>
                 </div>
@@ -321,21 +383,23 @@ export const ClassesPage: React.FC<ClassesPageProps> = () => {
                 <div className="flex items-start justify-between mb-3">
                   <div>
                     <h3 className="text-base font-semibold text-gray-900">{cls.name}</h3>
-                    <p className="text-sm text-gray-500">{cls.level ?? '—'}</p>
+                    <p className="text-xs text-gray-500">{cls.level ?? '—'} {cls.series ? `· Série ${cls.series}` : ''}</p>
                   </div>
                   <Badge variant={isFull ? 'error' : fillRate > 80 ? 'warning' : 'success'}>
                     {isFull ? 'Complet' : 'Ouvert'}
                   </Badge>
                 </div>
 
-                <div className="space-y-2 text-sm text-gray-600">
+                <div className="space-y-1.5 text-xs text-gray-600">
                   <div className="flex items-center justify-between">
-                    <span>Élèves</span>
-                    <span className="font-medium text-gray-900">{cls.student_count}</span>
+                    <span>Élèves inscrits :</span>
+                    <span className="font-bold text-gray-900">{cls.student_count} / {cls.capacity || '∞'}</span>
                   </div>
                   <div className="flex items-center justify-between">
-                    <span>Capacité</span>
-                    <span className="font-medium text-gray-900">{cls.capacity ?? '—'}</span>
+                    <span>Prof. Principal :</span>
+                    <span className="font-medium text-slate-800 truncate max-w-[130px]" title={cls.main_teacher_name || 'Non assigné'}>
+                      {cls.main_teacher_name || '—'}
+                    </span>
                   </div>
                 </div>
 
@@ -347,7 +411,7 @@ export const ClassesPage: React.FC<ClassesPageProps> = () => {
                         style={{ width: `${Math.min(fillRate, 100)}%` }}
                       />
                     </div>
-                    <p className="text-xs text-gray-400 mt-1">{fillRate}% rempli</p>
+                    <p className="text-[11px] text-gray-400 mt-1">{fillRate}% rempli</p>
                   </div>
                 )}
               </Card>
@@ -381,40 +445,79 @@ export const ClassesPage: React.FC<ClassesPageProps> = () => {
             placeholder="Sélectionner un niveau"
             required
           />
+
           <Input
             label="Division"
             value={form.division}
             onChange={(e) => updateField('division', e.target.value.toUpperCase())}
-            placeholder="Ex: A, B, C"
+            placeholder="Ex: A, B, 1, 2..."
             required
           />
+
+          <Select
+            label="Série (Lycée / Technique)"
+            value={form.series}
+            onChange={(e) => updateField('series', e.target.value)}
+            options={SERIES_OPTIONS}
+          />
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">Professeur Principal</label>
+            <select
+              value={form.main_teacher_id}
+              onChange={(e) => updateField('main_teacher_id', e.target.value)}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:ring-2 focus:ring-blue-500"
+            >
+              <option value="">-- Aucun professeur assigné --</option>
+              {teachers.map(t => (
+                <option key={t.id} value={t.id}>{t.first_name} {t.last_name} ({t.specialty || 'Général'})</option>
+              ))}
+            </select>
+          </div>
+
           <Input
-            label="Capacité"
+            label="Capacité maximale d'élèves"
             type="number"
             value={form.capacity}
             onChange={(e) => updateField('capacity', e.target.value)}
-            placeholder="Nombre de places"
+            placeholder="Ex: 50"
             min="1"
           />
+
           {generatedName && (
-            <div className="bg-gray-50 border border-gray-200 rounded-lg px-4 py-3">
-              <p className="text-sm text-gray-500">Nom de la classe</p>
-              <p className="text-base font-semibold text-gray-900">{generatedName}</p>
+            <div className="bg-slate-50 border border-slate-200 rounded-lg px-4 py-3">
+              <p className="text-xs text-slate-500">Nom officiel généré :</p>
+              <p className="text-base font-bold text-slate-900">{generatedName}</p>
             </div>
           )}
         </div>
       </Modal>
 
-      {/* Class Detail Modal (students list) */}
+      {/* Class Detail Modal (students list + PDF export) */}
       <Modal
         isOpen={showDetailModal}
         onClose={() => setShowDetailModal(false)}
-        title={viewingClass ? `Élèves — ${viewingClass.name}` : 'Élèves'}
+        title={viewingClass ? `Liste des élèves — ${viewingClass.name}` : 'Élèves'}
         size="lg"
+        footer={
+          <div className="flex items-center justify-between w-full">
+            <Button
+              variant="outline"
+              onClick={handleExportRosterPdf}
+              disabled={exportingPdf || classStudents.length === 0}
+            >
+              <span className="mr-2">📄</span>
+              {exportingPdf ? 'Génération...' : 'Imprimer la liste d\'appel (PDF)'}
+            </Button>
+            <Button variant="ghost" onClick={() => setShowDetailModal(false)}>
+              Fermer
+            </Button>
+          </div>
+        }
       >
         {loadingStudents ? (
           <div className="text-center py-8 text-gray-400">
-            <p>Chargement...</p>
+            <p>Chargement des élèves...</p>
           </div>
         ) : classStudents.length === 0 ? (
           <div className="text-center py-8 text-gray-400">
@@ -422,29 +525,24 @@ export const ClassesPage: React.FC<ClassesPageProps> = () => {
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-sm">
+            <table className="w-full text-xs">
               <thead>
-                <tr className="bg-gray-50">
-                  <th className="text-left px-4 py-3 font-medium text-gray-600">Matricule</th>
-                  <th className="text-left px-4 py-3 font-medium text-gray-600">Nom</th>
-                  <th className="text-left px-4 py-3 font-medium text-gray-600">Prénom</th>
-                  <th className="text-left px-4 py-3 font-medium text-gray-600">Statut</th>
+                <tr className="bg-gray-50 text-slate-600 font-semibold border-b">
+                  <th className="text-left px-4 py-2.5">Matricule</th>
+                  <th className="text-left px-4 py-2.5">Nom</th>
+                  <th className="text-left px-4 py-2.5">Prénom</th>
+                  <th className="text-center px-4 py-2.5">Genre</th>
+                  <th className="text-right px-4 py-2.5">Téléphone</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
                 {classStudents.map((s, i) => (
-                  <tr
-                    key={s.id}
-                    className={i % 2 === 0 ? 'bg-white' : 'bg-gray-50/50'}
-                  >
-                    <td className="px-4 py-2.5 text-gray-500 font-mono text-xs">{s.matricule}</td>
-                    <td className="px-4 py-2.5 text-gray-900 font-medium">{s.last_name}</td>
-                    <td className="px-4 py-2.5 text-gray-700">{s.first_name}</td>
-                    <td className="px-4 py-2.5">
-                      <Badge variant={s.status === 'active' ? 'success' : 'neutral'}>
-                        {s.status === 'active' ? 'Actif' : s.status}
-                      </Badge>
-                    </td>
+                  <tr key={s.id} className={i % 2 === 0 ? 'bg-white' : 'bg-gray-50/50'}>
+                    <td className="px-4 py-2 font-mono text-slate-500">{s.matricule}</td>
+                    <td className="px-4 py-2 text-slate-900 font-bold">{s.last_name}</td>
+                    <td className="px-4 py-2 text-slate-700">{s.first_name}</td>
+                    <td className="px-4 py-2 text-center">{s.gender || '—'}</td>
+                    <td className="px-4 py-2 text-right font-mono text-slate-600">{s.phone || '—'}</td>
                   </tr>
                 ))}
               </tbody>
@@ -452,9 +550,9 @@ export const ClassesPage: React.FC<ClassesPageProps> = () => {
           </div>
         )}
         {viewingClass && (
-          <div className="mt-4 pt-3 border-t border-gray-200 flex justify-between text-sm text-gray-500">
-            <span>Effectif : {classStudents.length}</span>
-            <span>Capacité : {viewingClass.capacity ?? 'Non définie'}</span>
+          <div className="mt-4 pt-3 border-t border-gray-200 flex justify-between text-xs text-gray-500">
+            <span>Effectif total : {classStudents.length} élève(s)</span>
+            <span>Professeur principal : {viewingClass.main_teacher_name || 'Non assigné'}</span>
           </div>
         )}
       </Modal>
@@ -479,3 +577,4 @@ export const ClassesPage: React.FC<ClassesPageProps> = () => {
     </div>
   );
 };
+

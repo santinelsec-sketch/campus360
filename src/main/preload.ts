@@ -17,7 +17,9 @@ async function invoke<T = unknown>(channel: string, ...args: unknown[]): Promise
     if (res.success) {
       return ('data' in res ? res.data : res) as T;
     }
-    throw new Error(res.error ?? 'Une erreur est survenue.');
+    const err = new Error(res.error ?? 'Une erreur est survenue.');
+    Object.assign(err, res);
+    throw err;
   }
   return res as T;
 }
@@ -49,6 +51,8 @@ const campusAPI = {
 
   // ── Auth ────────────────────────────────────────────────────────────────
   auth: {
+    login:              (credentials: { email: string; password: string }) =>
+                          invoke<{ user: any; token: string; expires_at: string }>('auth:login', credentials),
     hashPassword:       (password: string) => invoke<string>('auth:hash-password', password),
     verifyPassword:     (hash: string, password: string) => invoke<boolean>('auth:verify-password', hash, password),
     createSession:      (userId: string) => invoke('auth:create-session', userId),
@@ -129,8 +133,12 @@ const campusAPI = {
 
   // ── Email verification ──────────────────────────────────────────────────
   emailVerification: {
-    create: (userId: string) => invoke('email-verification:create', userId),
-    verify: (userId: string, code: string) => invoke<{ success: boolean }>('email-verification:verify', userId, code),
+    create: (userId: string) =>
+              invoke<{ id: string; emailSent: boolean; emailError?: string; expires_at: string; devOtpCode?: string }>('email-verification:create', userId),
+    resend: (userId: string) =>
+              invoke<{ id: string; emailSent: boolean; emailError?: string; expires_at: string; devOtpCode?: string }>('email-verification:resend', userId),
+    verify: (userId: string, code: string) =>
+              invoke<{ success: boolean }>('email-verification:verify', userId, code),
   },
 
   // ── Audit ───────────────────────────────────────────────────────────────
@@ -162,10 +170,41 @@ const campusAPI = {
       invoke('document:generate-bulletin-pdf', data),
   },
 
-  // ── File ────────────────────────────────────────────────────────────────
-  file: {
-    save: (filePath: string, data: ArrayBuffer) => invoke('file:save', filePath, data),
-    read: (filePath: string) => invoke<ArrayBuffer>('file:read', filePath),
+  // ── Subjects ────────────────────────────────────────────────────────────
+  subject: {
+    create:      (data: Record<string, unknown>) => invoke('subject:create', data),
+    getAll:      () => invoke('subject:get-all'),
+    getByClass:  (classId: string) => invoke('subject:get-by-class', classId),
+    update:      (data: Record<string, unknown>) => invoke('subject:update', data),
+    delete:      (id: string) => invoke('subject:delete', id),
+    batchCreate: (subjects: Array<Record<string, unknown>>) => invoke('subject:batch-create', subjects),
+  },
+
+  // ── Timetable ───────────────────────────────────────────────────────────
+  timetable: {
+    create:         (data: Record<string, unknown>) => invoke('timetable:create', data),
+    getByClass:     (classId: string) => invoke('timetable:get-by-class', classId),
+    getByTeacher:   (teacherId: string) => invoke('timetable:get-by-teacher', teacherId),
+    checkConflicts: (data: Record<string, unknown>) => invoke<{ success: boolean; hasConflicts: boolean; conflicts: string[] }>('timetable:check-conflicts', data),
+    update:         (data: Record<string, unknown>) => invoke('timetable:update', data),
+    delete:         (id: string) => invoke('timetable:delete', id),
+  },
+
+  // ── Teacher ─────────────────────────────────────────────────────────────
+  teacher: {
+    getAll:     () => invoke('teacher:get-all'),
+    getDetails: (id: string) => invoke('teacher:get-details', id),
+  },
+
+  // ── Notifications ───────────────────────────────────────────────────────
+  notification: {
+    getAll: () => invoke('notification:get-all'),
+    save:   (data: Record<string, unknown>) => invoke('notification:save', data),
+  },
+
+  // ── Stats & Analytics ───────────────────────────────────────────────────
+  stats: {
+    getComprehensive: () => invoke('stats:get-comprehensive'),
   },
 
   // ── App ─────────────────────────────────────────────────────────────────

@@ -84,6 +84,12 @@ export const StudentsPage: React.FC<StudentsPageProps> = () => {
   const [viewingStudent, setViewingStudent] = useState<StudentRecord | null>(null);
   const [archivingStudent, setArchivingStudent] = useState<StudentRecord | null>(null);
 
+  // Student Dossier Sub-tabs
+  const [studentModalTab, setStudentModalTab] = useState<'profil' | 'notes' | 'absences' | 'paiements'>('profil');
+  const [studentGrades, setStudentGrades] = useState<any[]>([]);
+  const [studentAttendance, setStudentAttendance] = useState<any[]>([]);
+  const [studentPayments, setStudentPayments] = useState<any[]>([]);
+
   // ── Form state ──────────────────────────────────────────────────────────
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
@@ -163,11 +169,9 @@ export const StudentsPage: React.FC<StudentsPageProps> = () => {
 
   const openEditModal = (student: StudentRecord) => {
     setEditingStudent(student);
-    // Load guardian info if available
     let guardianData: Partial<typeof EMPTY_FORM> = {};
     if (student.guardian_id) {
       try {
-        // We'll load guardian data async below; start with existing joined fields
         guardianData = {
           guardian_full_name: student.guardian_full_name ?? '',
           guardian_phone: student.guardian_phone ?? '',
@@ -198,8 +202,9 @@ export const StudentsPage: React.FC<StudentsPageProps> = () => {
 
   const openViewModal = async (student: StudentRecord) => {
     let enriched = { ...student };
-    if (student.guardian_id) {
-      try {
+    setStudentModalTab('profil');
+    try {
+      if (student.guardian_id) {
         const guardian = (await window.campusAPI?.db?.get(
           `SELECT * FROM guardians WHERE id = ?`,
           student.guardian_id
@@ -214,10 +219,43 @@ export const StudentsPage: React.FC<StudentsPageProps> = () => {
             guardian_relationship: guardian.relationship,
           };
         }
-      } catch {
-        /* ignore */
       }
+
+      // Fetch grades for this student
+      const grades = await window.campusAPI?.db?.all(
+        `SELECT g.*, sub.name as subject_name, sub.coefficient
+         FROM grades g
+         JOIN subjects sub ON sub.id = g.subject_id
+         WHERE g.student_id = ?
+         ORDER BY g.created_at DESC`,
+        student.id
+      ) as any[] || [];
+      setStudentGrades(grades);
+
+      // Fetch attendance for this student
+      const attendance = await window.campusAPI?.db?.all(
+        `SELECT a.*
+         FROM attendance a
+         WHERE a.student_id = ?
+         ORDER BY a.date DESC LIMIT 30`,
+        student.id
+      ) as any[] || [];
+      setStudentAttendance(attendance);
+
+      // Fetch payments for this student
+      const payments = await window.campusAPI?.db?.all(
+        `SELECT p.*, f.name as fee_type
+         FROM payments p
+         LEFT JOIN fees f ON f.id = p.fee_id
+         WHERE p.student_id = ?
+         ORDER BY p.date DESC`,
+        student.id
+      ) as any[] || [];
+      setStudentPayments(payments);
+    } catch (err) {
+      console.error('Error fetching student dossier sub-data:', err);
     }
+
     setViewingStudent(enriched);
     setShowViewModal(true);
   };
@@ -625,75 +663,209 @@ export const StudentsPage: React.FC<StudentsPageProps> = () => {
         }
       >
         {viewingStudent && (
-          <div className="space-y-6">
-            {/* Photo placeholder + basic info */}
-            <div className="flex items-start gap-5">
-              <div className="w-20 h-20 rounded-xl bg-gray-100 flex items-center justify-center shrink-0">
-                <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#9CA3AF" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
-                  <circle cx="12" cy="7" r="4" />
-                </svg>
-              </div>
-              <div>
-                <h3 className="text-lg font-semibold text-gray-900">
-                  {viewingStudent.last_name} {viewingStudent.first_name}
-                </h3>
-                <p className="text-sm text-gray-500 font-mono">{viewingStudent.matricule}</p>
-                <Badge variant={viewingStudent.status === 'active' ? 'success' : 'neutral'} className="mt-1">
-                  {viewingStudent.status === 'active' ? 'Actif' : 'Archivé'}
-                </Badge>
-              </div>
+          <div className="space-y-4">
+            {/* Student Dossier Modal */}
+            <div className="flex items-center gap-2 border-b border-slate-200 pb-2 text-xs font-semibold">
+              {[
+                { id: 'profil', label: '👤 Profil & Tuteur' },
+                { id: 'notes', label: '📝 Notes' },
+                { id: 'absences', label: '🚫 Absences' },
+                { id: 'paiements', label: '💰 Paiements' },
+              ].map(tab => (
+                <button
+                  key={tab.id}
+                  onClick={() => setStudentModalTab(tab.id as any)}
+                  className={`px-3 py-1.5 rounded-lg cursor-pointer transition-colors ${
+                    studentModalTab === tab.id
+                      ? 'bg-campus-blue text-white font-bold'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
             </div>
 
-            <div className="grid grid-cols-2 gap-x-6 gap-y-3 text-sm">
-              <div>
-                <p className="text-gray-400">Classe</p>
-                <p className="text-gray-800 font-medium">{viewingStudent.class_name ?? '—'}</p>
-              </div>
-              <div>
-                <p className="text-gray-400">Genre</p>
-                <p className="text-gray-800 font-medium">
-                  {viewingStudent.gender === 'M' ? 'Masculin' : viewingStudent.gender === 'F' ? 'Féminin' : '—'}
-                </p>
-              </div>
-              <div>
-                <p className="text-gray-400">Date de naissance</p>
-                <p className="text-gray-800 font-medium">{viewingStudent.date_of_birth ?? '—'}</p>
-              </div>
-              <div>
-                <p className="text-gray-400">Téléphone</p>
-                <p className="text-gray-800 font-medium">{viewingStudent.phone ?? '—'}</p>
-              </div>
-              <div className="col-span-2">
-                <p className="text-gray-400">Adresse</p>
-                <p className="text-gray-800 font-medium">{viewingStudent.address ?? '—'}</p>
-              </div>
-            </div>
+            {/* Sub-tab 1: Profil */}
+            {studentModalTab === 'profil' && (
+              <div className="space-y-4">
+                <div className="flex items-start gap-5">
+                  <div className="w-20 h-20 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center text-3xl shrink-0">
+                    👤
+                  </div>
+                  <div>
+                    <h3 className="text-lg font-bold text-slate-800">
+                      {viewingStudent.last_name.toUpperCase()} {viewingStudent.first_name}
+                    </h3>
+                    <p className="text-xs text-slate-500 font-mono">Matricule : {viewingStudent.matricule}</p>
+                    <div className="flex items-center gap-2 mt-1">
+                      <Badge variant={viewingStudent.status === 'active' ? 'success' : 'neutral'}>
+                        {viewingStudent.status === 'active' ? 'Actif' : 'Archivé'}
+                      </Badge>
+                      <span className="text-xs font-semibold text-blue-600 bg-blue-50 px-2 py-0.5 rounded">
+                        {viewingStudent.class_name || 'Sans classe'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
 
-            <hr className="border-gray-200" />
-            <h4 className="text-sm font-semibold text-gray-700 uppercase tracking-wide">Tuteur</h4>
-            <div className="grid grid-cols-2 gap-x-6 gap-y-3 text-sm">
-              <div>
-                <p className="text-gray-400">Nom</p>
-                <p className="text-gray-800 font-medium">{viewingStudent.guardian_full_name || '—'}</p>
+                <div className="grid grid-cols-2 gap-x-6 gap-y-2.5 text-xs">
+                  <div>
+                    <p className="text-slate-400 font-semibold">Genre</p>
+                    <p className="text-slate-800 font-medium">{viewingStudent.gender === 'M' ? 'Masculin' : 'Féminin'}</p>
+                  </div>
+                  <div>
+                    <p className="text-slate-400 font-semibold">Date de naissance</p>
+                    <p className="text-slate-800 font-medium">{viewingStudent.date_of_birth || '—'}</p>
+                  </div>
+                  <div>
+                    <p className="text-slate-400 font-semibold">Téléphone élève</p>
+                    <p className="text-slate-800 font-medium">{viewingStudent.phone || '—'}</p>
+                  </div>
+                  <div>
+                    <p className="text-slate-400 font-semibold">Adresse de résidence</p>
+                    <p className="text-slate-800 font-medium">{viewingStudent.address || '—'}</p>
+                  </div>
+                </div>
+
+                <hr className="border-slate-100" />
+                <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider">Responsable / Tuteur Légal</h4>
+                <div className="grid grid-cols-2 gap-x-6 gap-y-2.5 text-xs bg-slate-50 p-3 rounded-lg border border-slate-200">
+                  <div>
+                    <p className="text-slate-400 font-semibold">Nom complet</p>
+                    <p className="text-slate-800 font-bold">{viewingStudent.guardian_full_name || 'Non renseigné'}</p>
+                  </div>
+                  <div>
+                    <p className="text-slate-400 font-semibold">Lien de parenté</p>
+                    <p className="text-slate-800 font-medium">{viewingStudent.guardian_relationship || 'Tuteur'}</p>
+                  </div>
+                  <div>
+                    <p className="text-slate-400 font-semibold">Contact téléphonique</p>
+                    <p className="text-slate-800 font-mono">{viewingStudent.guardian_phone || '—'}</p>
+                  </div>
+                  <div>
+                    <p className="text-slate-400 font-semibold">Profession</p>
+                    <p className="text-slate-800 font-medium">{viewingStudent.guardian_occupation || '—'}</p>
+                  </div>
+                </div>
               </div>
-              <div>
-                <p className="text-gray-400">Téléphone</p>
-                <p className="text-gray-800 font-medium">{viewingStudent.guardian_phone || '—'}</p>
+            )}
+
+            {/* Sub-tab 2: Notes */}
+            {studentModalTab === 'notes' && (
+              <div className="space-y-3">
+                <h4 className="text-xs font-bold text-slate-700 uppercase">Historique des Évaluations</h4>
+                {studentGrades.length === 0 ? (
+                  <p className="text-xs text-slate-400 italic p-4 text-center">Aucune note enregistrée pour cet élève.</p>
+                ) : (
+                  <div className="max-h-56 overflow-y-auto border border-slate-200 rounded-lg">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 border-b text-slate-500 font-semibold">
+                        <tr>
+                          <th className="p-2.5">Matière</th>
+                          <th className="p-2.5">Type</th>
+                          <th className="p-2.5 text-center">Coeff</th>
+                          <th className="p-2.5 text-right">Note /20</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {studentGrades.map((g: any) => (
+                          <tr key={g.id}>
+                            <td className="p-2.5 font-semibold text-slate-800">{g.subject_name || 'Matière'}</td>
+                            <td className="p-2.5 text-slate-500 capitalize">{g.evaluation_type || 'Devoir'}</td>
+                            <td className="p-2.5 text-center font-mono">{g.coefficient || 1}</td>
+                            <td className={`p-2.5 text-right font-bold ${g.value >= 10 ? 'text-emerald-600' : 'text-red-600'}`}>
+                              {g.value.toFixed(2)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
-              <div>
-                <p className="text-gray-400">Email</p>
-                <p className="text-gray-800 font-medium">{viewingStudent.guardian_email || '—'}</p>
+            )}
+
+            {/* Sub-tab 3: Absences */}
+            {studentModalTab === 'absences' && (
+              <div className="space-y-3">
+                <h4 className="text-xs font-bold text-slate-700 uppercase">Historique des Présences & Absences</h4>
+                {studentAttendance.length === 0 ? (
+                  <p className="text-xs text-slate-400 italic p-4 text-center">Aucun incident de présence enregistré.</p>
+                ) : (
+                  <div className="max-h-56 overflow-y-auto border border-slate-200 rounded-lg">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 border-b text-slate-500 font-semibold">
+                        <tr>
+                          <th className="p-2.5">Date</th>
+                          <th className="p-2.5">Statut</th>
+                          <th className="p-2.5">Créneau</th>
+                          <th className="p-2.5">Motif / Justification</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {studentAttendance.map((a: any) => (
+                          <tr key={a.id}>
+                            <td className="p-2.5 font-mono">{a.date}</td>
+                            <td className="p-2.5">
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                a.status === 'present' ? 'bg-emerald-100 text-emerald-800' :
+                                a.status === 'late' ? 'bg-amber-100 text-amber-800' :
+                                a.status === 'excused' ? 'bg-blue-100 text-blue-800' :
+                                'bg-rose-100 text-rose-800'
+                              }`}>
+                                {a.status}
+                              </span>
+                            </td>
+                            <td className="p-2.5 text-slate-500">{a.time_slot || 'Matin'}</td>
+                            <td className="p-2.5 text-slate-700">{a.reason || a.justification || '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
-              <div>
-                <p className="text-gray-400">Profession</p>
-                <p className="text-gray-800 font-medium">{viewingStudent.guardian_occupation || '—'}</p>
+            )}
+
+            {/* Sub-tab 4: Paiements */}
+            {studentModalTab === 'paiements' && (
+              <div className="space-y-3">
+                <h4 className="text-xs font-bold text-slate-700 uppercase">Facturation & Règlements</h4>
+                {studentPayments.length === 0 ? (
+                  <p className="text-xs text-slate-400 italic p-4 text-center">Aucun paiement enregistré pour cet élève.</p>
+                ) : (
+                  <div className="max-h-56 overflow-y-auto border border-slate-200 rounded-lg">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 border-b text-slate-500 font-semibold">
+                        <tr>
+                          <th className="p-2.5">Type de Frais</th>
+                          <th className="p-2.5">Date</th>
+                          <th className="p-2.5 text-right">Payé</th>
+                          <th className="p-2.5 text-right">Reste</th>
+                          <th className="p-2.5 text-center">Statut</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {studentPayments.map((p: any) => (
+                          <tr key={p.id}>
+                            <td className="p-2.5 font-bold text-slate-800">{p.fee_type || 'Scolarité'}</td>
+                            <td className="p-2.5 font-mono text-slate-500">{p.date}</td>
+                            <td className="p-2.5 text-right font-bold text-emerald-600">{(p.paid_amount || 0).toLocaleString('fr-FR')} FCFA</td>
+                            <td className="p-2.5 text-right text-red-600">{Math.max(0, p.amount - (p.paid_amount || 0)).toLocaleString('fr-FR')} FCFA</td>
+                            <td className="p-2.5 text-center">
+                              <Badge variant={p.paid_amount >= p.amount ? 'success' : 'warning'}>
+                                {p.paid_amount >= p.amount ? 'Soldé' : 'Partiel'}
+                              </Badge>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
-              <div>
-                <p className="text-gray-400">Lien de parenté</p>
-                <p className="text-gray-800 font-medium">{viewingStudent.guardian_relationship || '—'}</p>
-              </div>
-            </div>
+            )}
           </div>
         )}
       </Modal>

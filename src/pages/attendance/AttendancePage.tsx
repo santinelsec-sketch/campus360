@@ -21,7 +21,8 @@ interface AttendanceRecord {
   student_name: string;
   class_name: string;
   date: string;
-  status: string;
+  status: 'present' | 'absent' | 'late' | 'excused';
+  time_slot?: string;
   motif: string | null;
   duration: string | null;
   justification: string | null;
@@ -42,21 +43,29 @@ interface StudentOption {
 interface QuickStudent {
   id: string;
   name: string;
-  status: string;
+  status: 'present' | 'absent' | 'late' | 'excused';
+  time_slot: string;
 }
 
 const STATUS_OPTIONS = [
   { value: '', label: 'Tous les statuts' },
-  { value: 'present', label: 'Présent' },
-  { value: 'absent', label: 'Absent' },
-  { value: 'late', label: 'Retard' },
-  { value: 'excused', label: 'Excusé' },
+  { value: 'present', label: '☑ Présent' },
+  { value: 'absent', label: '☐ Absent' },
+  { value: 'late', label: '⏱ Retard' },
+  { value: 'excused', label: '📝 Justifié' },
+];
+
+const TIME_SLOT_OPTIONS = [
+  { value: 'Matin (07h-12h)', label: 'Matin (07h-12h)' },
+  { value: 'Après-midi (14h-18h)', label: 'Après-midi (14h-18h)' },
+  { value: 'Journée entière', label: 'Journée entière' },
 ];
 
 const EMPTY_FORM = {
   student_id: '',
   date: new Date().toISOString().split('T')[0],
-  status: 'absent',
+  status: 'absent' as const,
+  time_slot: 'Matin (07h-12h)',
   motif: '',
   duration: '',
   justification: '',
@@ -65,13 +74,13 @@ const EMPTY_FORM = {
 function statusBadge(status: string) {
   switch (status) {
     case 'present':
-      return <Badge variant="success">Présent</Badge>;
+      return <Badge variant="success">☑ Présent</Badge>;
     case 'absent':
-      return <Badge variant="error">Absent</Badge>;
+      return <Badge variant="error">☐ Absent</Badge>;
     case 'late':
-      return <Badge variant="warning">Retard</Badge>;
+      return <Badge variant="warning">⏱ Retard</Badge>;
     case 'excused':
-      return <Badge variant="info">Excusé</Badge>;
+      return <Badge variant="info">📝 Justifié</Badge>;
     default:
       return <Badge variant="neutral">{status}</Badge>;
   }
@@ -80,54 +89,58 @@ function statusBadge(status: string) {
 export const AttendancePage: React.FC<AttendancePageProps> = () => {
   const { showToast } = useToast();
 
-  // ── Data state ──────────────────────────────────────────────────────────
   const [records, setRecords] = useState<AttendanceRecord[]>([]);
   const [classes, setClasses] = useState<ClassOption[]>([]);
   const [students, setStudents] = useState<StudentOption[]>([]);
 
-  // ── Filter state ────────────────────────────────────────────────────────
   const [filterDate, setFilterDate] = useState(new Date().toISOString().split('T')[0]);
   const [filterClass, setFilterClass] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
 
-  // ── Modal state ─────────────────────────────────────────────────────────
   const [showAddModal, setShowAddModal] = useState(false);
   const [showQuickView, setShowQuickView] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
   const [studentSearch, setStudentSearch] = useState('');
 
-  // ── Quick attendance state ──────────────────────────────────────────────
   const [quickClass, setQuickClass] = useState('');
   const [quickDate, setQuickDate] = useState(new Date().toISOString().split('T')[0]);
+  const [quickTimeSlot, setQuickTimeSlot] = useState('Matin (07h-12h)');
   const [quickStudents, setQuickStudents] = useState<QuickStudent[]>([]);
 
-  // ── Loading ─────────────────────────────────────────────────────────────
   const [loading, setLoading] = useState(true);
 
-  // ── Fetch data ──────────────────────────────────────────────────────────
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
       const api = window.campusAPI;
-      const classResult = (await api?.class?.getAll()) as Array<{ id: string; name: string }> ?? [];
-      setClasses(classResult.map((c) => ({
-        id: String(c.id),
-        name: String(c.name ?? ''),
-      })));
+      const classResult = (await api?.class?.getAll()) as any;
+      if (classResult?.data) {
+        setClasses(classResult.data.map((c: any) => ({
+          id: String(c.id),
+          name: String(c.name ?? ''),
+        })));
+      }
 
-      const allStudents = (await api?.student?.getAll()) as Array<{ id: string; first_name?: string; last_name?: string; class_name?: string }> ?? [];
-      setStudents(
-        allStudents.map((s) => ({
-          id: String(s.id),
-          name: `${s.first_name ?? ''} ${s.last_name ?? ''}`.trim(),
-          class_name: String(s.class_name ?? ''),
-        }))
-      );
+      const allStudents = (await api?.student?.getAll()) as any;
+      if (allStudents?.data) {
+        setStudents(
+          allStudents.data.map((s: any) => ({
+            id: String(s.id),
+            name: `${s.last_name ?? ''} ${s.first_name ?? ''}`.trim(),
+            class_name: String(s.class_name ?? ''),
+          }))
+        );
+      }
 
-      const attendanceData: AttendanceRecord[] = (await api?.attendance?.getByDate(filterDate)) as AttendanceRecord[] ?? [];
-      setRecords(attendanceData as AttendanceRecord[]);
+      const attendanceData = (await api?.attendance?.getByDate(filterDate)) as any;
+      if (attendanceData?.data && Array.isArray(attendanceData.data)) {
+        setRecords(attendanceData.data);
+      } else if (Array.isArray(attendanceData)) {
+        setRecords(attendanceData);
+      } else {
+        setRecords([]);
+      }
     } catch {
-      // Dev mode - no API
       setRecords([]);
     } finally {
       setLoading(false);
@@ -138,7 +151,6 @@ export const AttendancePage: React.FC<AttendancePageProps> = () => {
     fetchData();
   }, [fetchData]);
 
-  // ── Filtered records ────────────────────────────────────────────────────
   const filteredRecords = useMemo(() => {
     return records.filter((r) => {
       if (filterClass && r.class_name !== filterClass) return false;
@@ -147,7 +159,6 @@ export const AttendancePage: React.FC<AttendancePageProps> = () => {
     });
   }, [records, filterClass, filterStatus]);
 
-  // ── Searchable student options for modal ────────────────────────────────
   const filteredStudents = useMemo(() => {
     if (!studentSearch) return students;
     const q = studentSearch.toLowerCase();
@@ -158,7 +169,6 @@ export const AttendancePage: React.FC<AttendancePageProps> = () => {
     );
   }, [students, studentSearch]);
 
-  // ── Form helpers ────────────────────────────────────────────────────────
   const updateForm = useCallback(
     (field: string, value: string) => setForm((prev) => ({ ...prev, [field]: value })),
     []
@@ -169,7 +179,6 @@ export const AttendancePage: React.FC<AttendancePageProps> = () => {
     setStudentSearch('');
   }, []);
 
-  // ── Submit absence ──────────────────────────────────────────────────────
   const handleSubmit = useCallback(async () => {
     if (!form.student_id) {
       showToast('Veuillez sélectionner un élève', 'error');
@@ -180,11 +189,12 @@ export const AttendancePage: React.FC<AttendancePageProps> = () => {
         student_id: form.student_id,
         date: form.date,
         status: form.status,
+        time_slot: form.time_slot,
         motif: form.motif || null,
         duration: form.duration || null,
         justification: form.justification || null,
       });
-      showToast('Absence enregistrée avec succès', 'success');
+      showToast('Absence/présence enregistrée avec succès', 'success');
       setShowAddModal(false);
       resetForm();
       fetchData();
@@ -193,12 +203,11 @@ export const AttendancePage: React.FC<AttendancePageProps> = () => {
     }
   }, [form, showToast, resetForm, fetchData]);
 
-  // ── Delete record ───────────────────────────────────────────────────────
   const handleDelete = useCallback(
     async (record: AttendanceRecord) => {
       try {
         await window.campusAPI?.db?.run(
-          'DELETE FROM attendances WHERE id = ?',
+          'DELETE FROM attendance WHERE id = ?',
           record.id
         );
         showToast('Enregistrement supprimé', 'success');
@@ -210,21 +219,21 @@ export const AttendancePage: React.FC<AttendancePageProps> = () => {
     [fetchData, showToast]
   );
 
-  // ── Quick attendance: load students for a class ─────────────────────────
-  const loadQuickStudents = useCallback(async () => {
-    if (!quickClass || !quickDate) return;
+  const loadQuickStudents = useCallback(async (clsId?: string) => {
+    const targetClass = clsId || quickClass;
+    if (!targetClass || !quickDate) return;
     try {
       const api = window.campusAPI;
       const result = (await api?.db?.all(
-        `SELECT s.id, s.first_name || ' ' || s.last_name as name,
-         COALESCE(a.status, 'present') as status
+        `SELECT s.id, s.last_name || ' ' || s.first_name as name,
+         COALESCE(a.status, 'present') as status,
+         COALESCE(a.time_slot, 'Matin (07h-12h)') as time_slot
          FROM students s
-         JOIN enrollments e ON e.student_id = s.id AND e.class_id = ? AND e.status = 'active'
-         LEFT JOIN attendances a ON a.student_id = s.id AND a.date = ?
-         WHERE s.status = 'active'
+         LEFT JOIN attendance a ON a.student_id = s.id AND a.date = ?
+         WHERE s.class_id = ? AND s.status = 'active'
          ORDER BY s.last_name, s.first_name`,
-        quickClass,
-        quickDate
+        quickDate,
+        targetClass
       )) as QuickStudent[] ?? [];
       setQuickStudents(result);
       setShowQuickView(true);
@@ -233,46 +242,50 @@ export const AttendancePage: React.FC<AttendancePageProps> = () => {
     }
   }, [quickClass, quickDate, showToast]);
 
-  // ── Quick attendance: toggle student status ─────────────────────────────
-  const toggleQuickStatus = useCallback((studentId: string) => {
+  const setStudentStatus = (studentId: string, newStatus: 'present' | 'absent' | 'late' | 'excused') => {
     setQuickStudents((prev) =>
-      prev.map((s) => {
-        if (s.id !== studentId) return s;
-        const next = s.status === 'present' ? 'absent' : s.status === 'absent' ? 'late' : 'present';
-        return { ...s, status: next };
-      })
+      prev.map((s) => (s.id === studentId ? { ...s, status: newStatus } : s))
     );
-  }, []);
+  };
 
-  // ── Quick attendance: save all ──────────────────────────────────────────
+  const markAllStatus = (newStatus: 'present' | 'absent' | 'late' | 'excused') => {
+    setQuickStudents((prev) =>
+      prev.map((s) => ({ ...s, status: newStatus }))
+    );
+  };
+
   const saveQuickAttendance = useCallback(async () => {
     try {
       const api = window.campusAPI;
       for (const s of quickStudents) {
-        if (s.status === 'present') continue;
         await api?.attendance?.create({
           student_id: s.id,
           date: quickDate,
           status: s.status,
+          time_slot: quickTimeSlot,
           motif: null,
           duration: null,
           justification: null,
         });
       }
-      showToast('Appel enregistré avec succès', 'success');
+      showToast('Feuille d\'appel enregistrée avec succès', 'success');
       setShowQuickView(false);
       fetchData();
     } catch {
       showToast('Erreur lors de l\'enregistrement de l\'appel', 'error');
     }
-  }, [quickStudents, quickDate, showToast, fetchData]);
+  }, [quickStudents, quickDate, quickTimeSlot, showToast, fetchData]);
 
-  // ── Table columns ───────────────────────────────────────────────────────
   const columns = useMemo(
     () => [
       { key: 'student_name', header: 'Élève' },
       { key: 'class_name', header: 'Classe' },
       { key: 'date', header: 'Date' },
+      {
+        key: 'time_slot',
+        header: 'Créneau',
+        render: (r: AttendanceRecord) => r.time_slot || 'Matin (07h-12h)',
+      },
       {
         key: 'status',
         header: 'Statut',
@@ -280,22 +293,8 @@ export const AttendancePage: React.FC<AttendancePageProps> = () => {
       },
       {
         key: 'motif',
-        header: 'Motif',
-        render: (r: AttendanceRecord) => r.motif || '—',
-      },
-      {
-        key: 'duration',
-        header: 'Durée',
-        render: (r: AttendanceRecord) => r.duration || '—',
-      },
-      {
-        key: 'justification',
-        header: 'Justification',
-        render: (r: AttendanceRecord) => (
-          <span className="max-w-[200px] truncate block" title={r.justification || ''}>
-            {r.justification || '—'}
-          </span>
-        ),
+        header: 'Motif / Justification',
+        render: (r: AttendanceRecord) => r.motif || r.justification || '—',
       },
       {
         key: 'actions',
@@ -306,7 +305,7 @@ export const AttendancePage: React.FC<AttendancePageProps> = () => {
               e.stopPropagation();
               handleDelete(r);
             }}
-            className="text-red-500 hover:text-red-700 text-xs font-medium transition-colors"
+            className="text-red-500 hover:text-red-700 text-xs font-semibold cursor-pointer"
           >
             Supprimer
           </button>
@@ -320,12 +319,27 @@ export const AttendancePage: React.FC<AttendancePageProps> = () => {
     <div className="space-y-6">
       {/* Header */}
       <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold text-gray-900">Absences</h1>
+        <div>
+          <h1 className="text-2xl font-bold text-gray-900">Assiduité & Absences</h1>
+          <p className="text-xs text-gray-500 mt-0.5">
+            Appel en classe, gestion stricte des statuts (Présent, Absent, Retard, Justifié)
+          </p>
+        </div>
         <div className="flex items-center gap-3">
-          <Button variant="outline" onClick={() => { setShowQuickView(true); loadQuickStudents(); }}>
-            Appel rapide
+          <Button
+            variant="outline"
+            onClick={() => {
+              if (classes.length > 0 && !quickClass) {
+                setQuickClass(classes[0].id);
+                loadQuickStudents(classes[0].id);
+              } else {
+                setShowQuickView(true);
+              }
+            }}
+          >
+            📋 Faire l'appel rapide
           </Button>
-          <Button onClick={() => setShowAddModal(true)}>Enregistrer une absence</Button>
+          <Button onClick={() => setShowAddModal(true)}>+ Enregistrer une absence</Button>
         </div>
       </div>
 
@@ -333,13 +347,13 @@ export const AttendancePage: React.FC<AttendancePageProps> = () => {
       <Card>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <Input
-            label="Date"
+            label="Date de la session"
             type="date"
             value={filterDate}
             onChange={(e) => setFilterDate(e.target.value)}
           />
           <Select
-            label="Classe"
+            label="Filtrer par classe"
             value={filterClass}
             onChange={(e) => setFilterClass(e.target.value)}
             options={[
@@ -348,7 +362,7 @@ export const AttendancePage: React.FC<AttendancePageProps> = () => {
             ]}
           />
           <Select
-            label="Statut"
+            label="Filtrer par statut"
             value={filterStatus}
             onChange={(e) => setFilterStatus(e.target.value)}
             options={STATUS_OPTIONS}
@@ -361,7 +375,7 @@ export const AttendancePage: React.FC<AttendancePageProps> = () => {
         {loading ? (
           <div className="py-12 text-center text-gray-400">Chargement...</div>
         ) : (
-          <Table columns={columns} data={filteredRecords} emptyMessage="Aucune absence enregistrée pour cette période" />
+          <Table columns={columns} data={filteredRecords} emptyMessage="Aucun incident d'assiduité enregistré pour cette date." />
         )}
       </Card>
 
@@ -369,7 +383,7 @@ export const AttendancePage: React.FC<AttendancePageProps> = () => {
       <Modal
         isOpen={showAddModal}
         onClose={() => { setShowAddModal(false); resetForm(); }}
-        title="Enregistrer une absence"
+        title="Enregistrer un incident de présence"
         footer={
           <>
             <Button variant="outline" onClick={() => { setShowAddModal(false); resetForm(); }}>
@@ -381,34 +395,33 @@ export const AttendancePage: React.FC<AttendancePageProps> = () => {
         size="lg"
       >
         <div className="space-y-4">
-          {/* Searchable student select */}
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
+            <label className="block text-xs font-semibold text-gray-700 mb-1">
               Élève <span className="text-red-500">*</span>
             </label>
             <SearchInput
               value={studentSearch}
               onChange={setStudentSearch}
-              placeholder="Rechercher un élève..."
+              placeholder="Rechercher un élève par nom..."
             />
             <select
               value={form.student_id}
               onChange={(e) => updateForm('student_id', e.target.value)}
-              size={5}
-              className="w-full border border-gray-300 rounded-lg mt-2 text-sm focus:outline-none focus:border-campus-blue"
+              size={4}
+              className="w-full border border-gray-300 rounded-lg mt-2 text-xs focus:outline-none focus:border-campus-blue p-2 bg-white"
             >
               <option value="" disabled>
                 {filteredStudents.length === 0 ? 'Aucun élève trouvé' : 'Sélectionner un élève'}
               </option>
               {filteredStudents.map((s) => (
                 <option key={s.id} value={s.id}>
-                  {s.name} — {s.class_name}
+                  {s.name} ({s.class_name || 'Sans classe'})
                 </option>
               ))}
             </select>
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-3 gap-3">
             <Input
               label="Date"
               type="date"
@@ -416,13 +429,20 @@ export const AttendancePage: React.FC<AttendancePageProps> = () => {
               onChange={(e) => updateForm('date', e.target.value)}
             />
             <Select
+              label="Créneau horaire"
+              value={form.time_slot}
+              onChange={(e) => updateForm('time_slot', e.target.value)}
+              options={TIME_SLOT_OPTIONS}
+            />
+            <Select
               label="Statut"
               value={form.status}
               onChange={(e) => updateForm('status', e.target.value)}
               options={[
-                { value: 'absent', label: 'Absent' },
-                { value: 'late', label: 'Retard' },
-                { value: 'excused', label: 'Excusé' },
+                { value: 'present', label: '☑ Présent' },
+                { value: 'absent', label: '☐ Absent' },
+                { value: 'late', label: '⏱ Retard' },
+                { value: 'excused', label: '📝 Justifié' },
               ]}
               required
             />
@@ -432,26 +452,19 @@ export const AttendancePage: React.FC<AttendancePageProps> = () => {
             label="Motif"
             value={form.motif}
             onChange={(e) => updateForm('motif', e.target.value)}
-            placeholder="Ex: Maladie, rendez-vous médical..."
-          />
-
-          <Input
-            label="Durée"
-            value={form.duration}
-            onChange={(e) => updateForm('duration', e.target.value)}
-            placeholder="Ex: 2 heures, journée entière..."
+            placeholder="Ex: Maladie, problème de transport..."
           />
 
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Justification
+            <label className="block text-xs font-semibold text-gray-700 mb-1">
+              Justification / Remarques
             </label>
             <textarea
               value={form.justification}
               onChange={(e) => updateForm('justification', e.target.value)}
-              rows={3}
-              placeholder="Détails de la justification..."
-              className="w-full border border-gray-300 rounded-lg px-4 py-2.5 text-sm text-gray-900 placeholder:text-gray-400 focus:outline-none focus:border-campus-blue focus:ring-2 focus:ring-campus-blue/20 transition-colors duration-150 resize-none"
+              rows={2}
+              placeholder="Certificat médical, mot des parents..."
+              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-xs text-gray-900 focus:outline-none focus:border-campus-blue"
             />
           </div>
         </div>
@@ -461,91 +474,97 @@ export const AttendancePage: React.FC<AttendancePageProps> = () => {
       <Modal
         isOpen={showQuickView}
         onClose={() => setShowQuickView(false)}
-        title="Appel rapide"
+        title="Feuille d'Appel Rapide par Classe"
         size="lg"
         footer={
-          <>
-            <Button variant="outline" onClick={() => setShowQuickView(false)}>
-              Annuler
-            </Button>
-            <Button onClick={saveQuickAttendance}>Enregistrer l'appel</Button>
-          </>
+          <div className="flex items-center justify-between w-full">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => markAllStatus('present')}
+                className="px-2.5 py-1 text-xs font-bold rounded bg-emerald-100 text-emerald-800 hover:bg-emerald-200 cursor-pointer"
+              >
+                Tous Présents
+              </button>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button variant="outline" onClick={() => setShowQuickView(false)}>
+                Annuler
+              </Button>
+              <Button onClick={saveQuickAttendance}>Valider la feuille d'appel</Button>
+            </div>
+          </div>
         }
       >
         <div className="space-y-4">
-          {!quickStudents.length && (
-            <>
-              <div className="grid grid-cols-2 gap-4">
-                <Select
-                  label="Classe"
-                  value={quickClass}
-                  onChange={(e) => setQuickClass(e.target.value)}
-                  options={[
-                    { value: '', label: 'Sélectionner une classe' },
-                    ...classes.map((c) => ({ value: c.id, label: c.name })),
-                  ]}
-                  required
-                />
-                <Input
-                  label="Date"
-                  type="date"
-                  value={quickDate}
-                  onChange={(e) => setQuickDate(e.target.value)}
-                />
-              </div>
-              <Button onClick={loadQuickStudents} disabled={!quickClass}>
-                Charger les élèves
-              </Button>
-            </>
-          )}
+          <div className="grid grid-cols-3 gap-3">
+            <Select
+              label="Classe"
+              value={quickClass}
+              onChange={(e) => {
+                setQuickClass(e.target.value);
+                loadQuickStudents(e.target.value);
+              }}
+              options={[
+                { value: '', label: 'Sélectionner une classe' },
+                ...classes.map((c) => ({ value: c.id, label: c.name })),
+              ]}
+              required
+            />
+            <Input
+              label="Date de l'appel"
+              type="date"
+              value={quickDate}
+              onChange={(e) => setQuickDate(e.target.value)}
+            />
+            <Select
+              label="Créneau"
+              value={quickTimeSlot}
+              onChange={(e) => setQuickTimeSlot(e.target.value)}
+              options={TIME_SLOT_OPTIONS}
+            />
+          </div>
 
-          {quickStudents.length > 0 && (
-            <>
-              <div className="flex items-center gap-2 text-xs text-gray-500 mb-2">
-                <span className="flex items-center gap-1">
-                  <span className="w-3 h-3 rounded bg-green-100 border border-green-300" /> Présent
-                </span>
-                <span className="flex items-center gap-1">
-                  <span className="w-3 h-3 rounded bg-red-100 border border-red-300" /> Absent
-                </span>
-                <span className="flex items-center gap-1">
-                  <span className="w-3 h-3 rounded bg-amber-100 border border-amber-300" /> Retard
-                </span>
-              </div>
-              <div className="max-h-[400px] overflow-y-auto space-y-1">
-                {quickStudents.map((s) => (
-                  <div
-                    key={s.id}
-                    className="flex items-center justify-between py-2 px-3 rounded-lg hover:bg-gray-50"
-                  >
-                    <span className="text-sm text-gray-800 font-medium">{s.name}</span>
-                    <div className="flex gap-1">
-                      {(['present', 'absent', 'late'] as const).map((st) => (
-                        <button
-                          key={st}
-                          onClick={() => toggleQuickStatus(s.id)}
-                          className={[
-                            'px-3 py-1 text-xs font-medium rounded-md border transition-colors',
-                            s.status === st
-                              ? st === 'present'
-                                ? 'bg-green-500 text-white border-green-500'
-                                : st === 'absent'
-                                ? 'bg-red-500 text-white border-red-500'
-                                : 'bg-amber-500 text-white border-amber-500'
-                              : 'bg-white text-gray-500 border-gray-300 hover:border-gray-400',
-                          ].join(' ')}
-                        >
-                          {st === 'present' ? 'Présent' : st === 'absent' ? 'Absent' : 'Retard'}
-                        </button>
-                      ))}
-                    </div>
+          {quickStudents.length === 0 ? (
+            <div className="text-center py-8 text-gray-400 text-xs">
+              Veuillez sélectionner une classe pour charger la liste des élèves.
+            </div>
+          ) : (
+            <div className="max-h-[350px] overflow-y-auto space-y-1.5 border border-slate-200 rounded-lg p-2">
+              {quickStudents.map((s) => (
+                <div
+                  key={s.id}
+                  className="flex items-center justify-between p-2 rounded-lg bg-slate-50 hover:bg-slate-100 transition-colors text-xs"
+                >
+                  <span className="font-bold text-slate-800">{s.name}</span>
+                  <div className="flex gap-1.5">
+                    {[
+                      { id: 'present', label: 'Présent', color: 'bg-emerald-600 text-white' },
+                      { id: 'absent', label: 'Absent', color: 'bg-red-600 text-white' },
+                      { id: 'late', label: 'Retard', color: 'bg-amber-500 text-white' },
+                      { id: 'excused', label: 'Justifié', color: 'bg-blue-600 text-white' },
+                    ].map((st) => (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => setStudentStatus(s.id, st.id as any)}
+                        className={`px-2.5 py-1 rounded text-[11px] font-semibold border cursor-pointer transition-all ${
+                          s.status === st.id
+                            ? `${st.color} border-transparent shadow-xs`
+                            : 'bg-white text-slate-600 border-slate-300 hover:border-slate-400'
+                        }`}
+                      >
+                        {st.label}
+                      </button>
+                    ))}
                   </div>
-                ))}
-              </div>
-            </>
+                </div>
+              ))}
+            </div>
           )}
         </div>
       </Modal>
     </div>
   );
 };
+

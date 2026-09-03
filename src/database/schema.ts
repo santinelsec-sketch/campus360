@@ -102,7 +102,9 @@ export function initDatabase(dbPath: string): Database.Database {
       name          TEXT NOT NULL,
       level         TEXT,
       division      TEXT,
+      series        TEXT,
       capacity      INTEGER,
+      main_teacher_id TEXT REFERENCES staff(id) ON DELETE SET NULL,
       established_at TEXT
     );
   `);
@@ -148,6 +150,8 @@ export function initDatabase(dbPath: string): Database.Database {
       function    TEXT,
       phone       TEXT,
       email       TEXT,
+      specialty   TEXT,
+      user_id     TEXT REFERENCES users(id) ON DELETE SET NULL,
       status      TEXT NOT NULL DEFAULT 'active',
       created_at  TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
@@ -161,6 +165,21 @@ export function initDatabase(dbPath: string): Database.Database {
       coefficient REAL,
       class_id    TEXT NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
       teacher_id  TEXT REFERENCES staff(id) ON DELETE SET NULL
+    );
+  `);
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS timetables (
+      id          TEXT PRIMARY KEY,
+      school_id   TEXT REFERENCES schools(id) ON DELETE CASCADE,
+      class_id    TEXT NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+      subject_id  TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+      teacher_id  TEXT REFERENCES staff(id) ON DELETE SET NULL,
+      day_of_week TEXT NOT NULL,
+      start_time  TEXT NOT NULL,
+      end_time    TEXT NOT NULL,
+      room        TEXT,
+      created_at  TEXT NOT NULL DEFAULT (datetime('now'))
     );
   `);
 
@@ -179,29 +198,32 @@ export function initDatabase(dbPath: string): Database.Database {
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS grades (
-      id          TEXT PRIMARY KEY,
-      student_id  TEXT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
-      subject_id  TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
-      period_id   TEXT NOT NULL REFERENCES grade_periods(id) ON DELETE CASCADE,
-      value       REAL NOT NULL CHECK(value >= 0 AND value <= 20),
-      coefficient REAL,
-      observation  TEXT,
-      created_at  TEXT NOT NULL DEFAULT (datetime('now')),
-      updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+      id               TEXT PRIMARY KEY,
+      student_id       TEXT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+      subject_id       TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+      period_id        TEXT NOT NULL REFERENCES grade_periods(id) ON DELETE CASCADE,
+      value            REAL NOT NULL CHECK(value >= 0 AND value <= 20),
+      coefficient      REAL,
+      evaluation_type  TEXT NOT NULL DEFAULT 'devoir',
+      status           TEXT NOT NULL DEFAULT 'validated',
+      observation      TEXT,
+      created_at       TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at       TEXT NOT NULL DEFAULT (datetime('now'))
     );
   `);
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS attendance (
-      id           TEXT PRIMARY KEY,
-      student_id   TEXT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
-      class_id     TEXT NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
-      date         TEXT NOT NULL,
-      status       TEXT NOT NULL,
-      reason       TEXT,
-      duration     TEXT,
+      id            TEXT PRIMARY KEY,
+      student_id    TEXT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+      class_id      TEXT NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+      date          TEXT NOT NULL,
+      time_slot     TEXT DEFAULT 'Matin',
+      status        TEXT NOT NULL,
+      reason        TEXT,
+      duration      TEXT,
       justification TEXT,
-      created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+      created_at    TEXT NOT NULL DEFAULT (datetime('now'))
     );
   `);
 
@@ -243,6 +265,18 @@ export function initDatabase(dbPath: string): Database.Database {
       expires_at  TEXT NOT NULL,
       used        INTEGER NOT NULL DEFAULT 0,
       attempts    INTEGER NOT NULL DEFAULT 0,
+      created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS notification_settings (
+      id          TEXT PRIMARY KEY,
+      school_id   TEXT REFERENCES schools(id) ON DELETE CASCADE,
+      event_type  TEXT NOT NULL,
+      template    TEXT NOT NULL,
+      channel     TEXT NOT NULL DEFAULT 'SMS',
+      is_enabled  INTEGER NOT NULL DEFAULT 1,
       created_at  TEXT NOT NULL DEFAULT (datetime('now'))
     );
   `);
@@ -300,13 +334,17 @@ export function initDatabase(dbPath: string): Database.Database {
   db.exec(`CREATE INDEX IF NOT EXISTS idx_attendance_date      ON attendance(date);`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_payments_student_id  ON payments(student_id);`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_enrollments_student_id ON enrollments(student_id);`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_timetables_class_id  ON timetables(class_id);`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_timetables_teacher_id ON timetables(teacher_id);`);
 
   // ─── Seed: Default roles ────────────────────────────────────────────────
 
   const defaultRoles = [
-    { name: 'admin',     description: 'Administrateur principal – accès complet' },
-    { name: 'secretaire', description: 'Secrétaire – gestion des inscriptions et paiements' },
-    { name: 'enseignant', description: 'Enseignant – gestion des notes et présences' },
+    { name: 'admin',       description: 'Administrateur principal – accès complet' },
+    { name: 'secretaire',  description: 'Secrétaire – gestion des inscriptions et dossiers' },
+    { name: 'enseignant',  description: 'Enseignant – gestion des notes et présences' },
+    { name: 'surveillant', description: 'Surveillant général – gestion des absences et discipline' },
+    { name: 'comptable',   description: 'Comptable – gestion des paiements et finances' },
   ];
 
   const insertRole = db.prepare(

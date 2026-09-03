@@ -72,7 +72,7 @@
     },
     "publish": {
       "provider": "github",
-      "owner": "YOUR_GITHUB_USERNAME",
+      "owner": "santinelsec-sketch",
       "repo": "campus360",
       "releaseType": "release"
     }
@@ -81,16 +81,20 @@
     "argon2": "^0.40.1",
     "better-sqlite3": "^11.0.0",
     "crypto-js": "^4.2.0",
+    "dotenv": "^17.4.2",
     "electron-updater": "^6.8.9",
     "jspdf": "^2.5.1",
+    "nodemailer": "^9.1.0",
     "qrcode": "^1.5.3",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-router-dom": "^6.26.0",
+    "resend": "^6.25.0",
     "uuid": "^10.0.0"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.8",
+    "@types/nodemailer": "^8.0.1",
     "@types/qrcode": "^1.5.5",
     "@types/react": "^18.3.3",
     "@types/react-dom": "^18.3.0",

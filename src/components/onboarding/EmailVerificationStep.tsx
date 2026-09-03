@@ -6,7 +6,8 @@ interface EmailVerificationStepProps {
   email: string;
   userId: string;
   onVerified: () => void;
-  onBack: () => void;
+  onBack?: () => void;
+  initialDevOtp?: string;
 }
 
 type VerificationState = 'idle' | 'loading' | 'success' | 'error';
@@ -16,16 +17,21 @@ export const EmailVerificationStep: React.FC<EmailVerificationStepProps> = ({
   userId,
   onVerified,
   onBack,
+  initialDevOtp,
 }) => {
   const [digits, setDigits] = useState<string[]>(Array(6).fill(''));
   const [state, setState] = useState<VerificationState>('idle');
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const [countdown, setCountdown] = useState(60);
+  const [isResending, setIsResending] = useState(false);
+  const [devCode, setDevCode] = useState<string | undefined>(initialDevOtp);
   const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
 
   const code = digits.join('');
   const isComplete = code.length === 6;
 
-  // Countdown timer for resend
+  // Countdown timer for anti-spam resend
   useEffect(() => {
     if (countdown <= 0) return;
     const timer = setTimeout(() => setCountdown((c) => c - 1), 1000);
@@ -35,7 +41,7 @@ export const EmailVerificationStep: React.FC<EmailVerificationStepProps> = ({
   // Auto-continue on success
   useEffect(() => {
     if (state === 'success') {
-      const timer = setTimeout(() => onVerified(), 2000);
+      const timer = setTimeout(() => onVerified(), 1800);
       return () => clearTimeout(timer);
     }
   }, [state, onVerified]);
@@ -53,6 +59,7 @@ export const EmailVerificationStep: React.FC<EmailVerificationStepProps> = ({
       newDigits[index] = value;
       setDigits(newDigits);
       setState('idle');
+      setErrorMessage(null);
 
       // Auto-focus next input
       if (value && index < 5) {
@@ -93,6 +100,7 @@ export const EmailVerificationStep: React.FC<EmailVerificationStepProps> = ({
     }
     setDigits(newDigits);
     setState('idle');
+    setErrorMessage(null);
 
     // Focus the next empty input or the last one
     const nextIndex = Math.min(pasted.length, 5);
@@ -102,29 +110,64 @@ export const EmailVerificationStep: React.FC<EmailVerificationStepProps> = ({
   const handleVerify = async () => {
     if (!isComplete || state === 'loading') return;
     setState('loading');
+    setErrorMessage(null);
+
     try {
-      const result = await window.campusAPI?.emailVerification?.verify(userId, code);
+      if (typeof window.campusAPI === 'undefined') {
+        // Dev fallback
+        setState('success');
+        return;
+      }
+
+      const result = await window.campusAPI.emailVerification.verify(userId, code);
       if (result?.success) {
         setState('success');
       } else {
         setState('error');
+        setErrorMessage('Code invalide. Veuillez vérifier le code et réessayer.');
         setDigits(Array(6).fill(''));
         focusInput(0);
       }
-    } catch {
+    } catch (err: any) {
       setState('error');
+      setErrorMessage(err?.message || 'Code de vérification invalide ou expiré.');
       setDigits(Array(6).fill(''));
       focusInput(0);
     }
   };
 
-  const handleResend = () => {
-    if (countdown > 0) return;
-    setDigits(Array(6).fill(''));
-    setCountdown(60);
-    setState('idle');
-    focusInput(0);
-    // The actual resend is handled by the parent via IPC
+  const handleResend = async () => {
+    if (countdown > 0 || isResending) return;
+    setIsResending(true);
+    setErrorMessage(null);
+    setInfoMessage(null);
+
+    try {
+      if (typeof window.campusAPI !== 'undefined') {
+        const res = await window.campusAPI.emailVerification.resend(userId);
+        if (res && res.devOtpCode) {
+          setDevCode(res.devOtpCode);
+        }
+        if (res?.emailSent) {
+          setInfoMessage('Un nouveau code de vérification à 6 chiffres vous a été envoyé par e-mail.');
+        } else if (res?.emailError) {
+          setErrorMessage(res.emailError);
+        } else {
+          setInfoMessage('Un nouveau code de vérification a été généré.');
+        }
+      } else {
+        setInfoMessage('Nouveau code simulé (mode dev).');
+      }
+
+      setDigits(Array(6).fill(''));
+      setCountdown(60);
+      setState('idle');
+      focusInput(0);
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Erreur lors du renvoi du code.');
+    } finally {
+      setIsResending(false);
+    }
   };
 
   const isLoadingState = state === 'loading';
@@ -145,7 +188,10 @@ export const EmailVerificationStep: React.FC<EmailVerificationStepProps> = ({
             </svg>
           </div>
           <p className="mt-4 text-lg font-semibold text-campus-green">
-            Adresse e-mail vérifiée
+            Adresse e-mail vérifiée avec succès !
+          </p>
+          <p className="mt-1 text-sm text-gray-500">
+            Redirection en cours...
           </p>
         </div>
       </OnboardingLayout>
@@ -167,7 +213,7 @@ export const EmailVerificationStep: React.FC<EmailVerificationStepProps> = ({
             size="large"
           />
           <p className="mt-8 text-center text-sm text-gray-500">
-            Cela peut prendre quelques secondes...
+            Cela ne prend que quelques secondes...
           </p>
         </div>
       </OnboardingLayout>
@@ -180,7 +226,7 @@ export const EmailVerificationStep: React.FC<EmailVerificationStepProps> = ({
       leftDescription="Nous avons envoyé un code de vérification à votre adresse e-mail."
       showStepper={true}
       currentStep={6}
-      showBack={true}
+      showBack={Boolean(onBack)}
       onBack={onBack}
       onNext={handleVerify}
       nextLabel="Vérifier mon adresse →"
@@ -191,11 +237,23 @@ export const EmailVerificationStep: React.FC<EmailVerificationStepProps> = ({
           Vérifiez votre adresse e-mail
         </h2>
         <p className="mt-2 text-gray-600">
-          Nous avons envoyé un code de vérification à votre adresse e-mail.
+          Nous avons envoyé un code de vérification à l'adresse suivante :
         </p>
-        <p className="mt-1 text-sm font-semibold text-gray-900">
+        <p className="mt-1 text-sm font-semibold text-campus-blue bg-blue-50 py-1.5 px-3 rounded-md inline-block">
           {email}
         </p>
+
+        {devCode && (
+          <div className="mt-4 p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800">
+            <span className="font-semibold">🛠 Mode développement actif :</span> Code OTP = <strong className="font-mono text-sm tracking-wider">{devCode}</strong>
+          </div>
+        )}
+
+        {infoMessage && (
+          <div className="mt-4 p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">
+            {infoMessage}
+          </div>
+        )}
 
         <div className="mt-8 flex justify-center gap-3">
           {digits.map((digit, index) => (
@@ -217,36 +275,36 @@ export const EmailVerificationStep: React.FC<EmailVerificationStepProps> = ({
                   ? 'border-campus-blue text-gray-900'
                   : 'border-gray-300 text-gray-900',
                 state === 'error'
-                  ? 'border-red-400'
-                  : '',
-                'bg-white',
+                  ? 'border-red-400 bg-red-50/20'
+                  : 'bg-white',
               ].join(' ')}
             />
           ))}
         </div>
 
-        {state === 'error' && (
-          <p className="mt-4 text-center text-sm text-red-500">
-            Code invalide. Veuillez réessayer.
+        {errorMessage && (
+          <p className="mt-4 text-center text-sm text-red-600 font-medium">
+            {errorMessage}
           </p>
         )}
 
-        <p className="mt-4 text-center text-sm text-gray-500">
-          Code valable pendant 10 minutes.
+        <p className="mt-4 text-center text-xs text-gray-500">
+          Ce code est valable pendant 10 minutes (maximum 5 tentatives).
         </p>
 
         <div className="mt-6 text-center">
           {countdown > 0 ? (
             <p className="text-sm text-gray-400">
-              Renvoyer le code ({countdown}s)
+              Renvoyer le code dans ({countdown}s)
             </p>
           ) : (
             <button
               type="button"
               onClick={handleResend}
-              className="text-sm text-campus-blue hover:underline underline-offset-2"
+              disabled={isResending}
+              className="text-sm font-medium text-campus-blue hover:underline underline-offset-2 disabled:opacity-50"
             >
-              Renvoyer le code
+              {isResending ? 'Envoi en cours...' : 'Renvoyer le code'}
             </button>
           )}
         </div>

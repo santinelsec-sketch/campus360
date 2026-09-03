@@ -10,6 +10,8 @@ import {
   SearchInput,
   useToast,
 } from '../../components/ui';
+import { generatePaymentReceiptPdf } from '../../services/pdf-generator';
+import type { School } from '../../types';
 
 interface PaymentsPageProps {
   onNavigate?: (page: string) => void;
@@ -19,12 +21,14 @@ interface PaymentRecord {
   id: string;
   student_id: string;
   student_name: string;
+  class_name?: string;
   amount: number;
   paid_amount: number;
   fee_type: string;
   reference: string;
   date: string;
   status: string;
+  payment_method?: string;
   created_at: string;
 }
 
@@ -36,6 +40,7 @@ interface ClassOption {
 interface StudentOption {
   id: string;
   name: string;
+  matricule?: string;
   class_name: string;
 }
 
@@ -50,17 +55,26 @@ const FEE_TYPE_OPTIONS = [
 
 const STATUS_FILTER_OPTIONS = [
   { value: '', label: 'Tous les statuts' },
-  { value: 'paye', label: 'Payé' },
+  { value: 'paye', label: 'Soldé (Payé)' },
   { value: 'partiel', label: 'Partiellement payé' },
   { value: 'impaye', label: 'Impayé' },
 ];
 
 const FEE_TYPE_SELECT = [
-  { value: 'inscription', label: 'Inscription' },
-  { value: 'scolarite', label: 'Scolarité' },
-  { value: 'transport', label: 'Transport' },
-  { value: 'cantine', label: 'Cantine' },
-  { value: 'autre', label: 'Autre' },
+  { value: 'scolarite', label: 'Scolarité (Écolage)' },
+  { value: 'inscription', label: 'Frais d\'inscription' },
+  { value: 'transport', label: 'Transport scolaire' },
+  { value: 'cantine', label: 'Restauration / Cantine' },
+  { value: 'autre', label: 'Autre prestation' },
+];
+
+const PAYMENT_METHODS = [
+  { value: 'especes', label: 'Espèces (Caisse)' },
+  { value: 'orange_money', label: 'Orange Money' },
+  { value: 'mtn_money', label: 'MTN Mobile Money' },
+  { value: 'moov_money', label: 'Moov Money' },
+  { value: 'wave', label: 'Wave' },
+  { value: 'virement', label: 'Virement / Chèque bancaire' },
 ];
 
 const EMPTY_FORM = {
@@ -68,6 +82,7 @@ const EMPTY_FORM = {
   amount: '',
   paid_amount: '',
   fee_type: 'scolarite',
+  payment_method: 'especes',
   reference: '',
   date: new Date().toISOString().split('T')[0],
 };
@@ -75,7 +90,7 @@ const EMPTY_FORM = {
 function paymentStatusBadge(status: string) {
   switch (status) {
     case 'paye':
-      return <Badge variant="success">Payé</Badge>;
+      return <Badge variant="success">Soldé</Badge>;
     case 'partiel':
       return <Badge variant="warning">Partiel</Badge>;
     case 'impaye':
@@ -93,23 +108,21 @@ function computeStatus(paid: number, total: number): string {
 }
 
 function formatCurrency(amount: number): string {
-  return new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'XOF', minimumFractionDigits: 0 }).format(amount);
+  return `${amount.toLocaleString('fr-FR')} FCFA`;
 }
 
 export const PaymentsPage: React.FC<PaymentsPageProps> = () => {
   const { showToast } = useToast();
 
-  // ── Data state ──────────────────────────────────────────────────────────
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [classes, setClasses] = useState<ClassOption[]>([]);
   const [students, setStudents] = useState<StudentOption[]>([]);
+  const [school, setSchool] = useState<School | null>(null);
 
-  // ── Filter state ────────────────────────────────────────────────────────
   const [filterClass, setFilterClass] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
   const [filterFeeType, setFilterFeeType] = useState('');
 
-  // ── Modal state ─────────────────────────────────────────────────────────
   const [showAddModal, setShowAddModal] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
@@ -117,36 +130,48 @@ export const PaymentsPage: React.FC<PaymentsPageProps> = () => {
   const [historyStudent, setHistoryStudent] = useState<PaymentRecord[]>([]);
   const [historyStudentName, setHistoryStudentName] = useState('');
 
-  // ── Loading ─────────────────────────────────────────────────────────────
   const [loading, setLoading] = useState(true);
+  const [generatingReceiptId, setGeneratingReceiptId] = useState<string | null>(null);
 
-  // ── Fetch data ──────────────────────────────────────────────────────────
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
       const api = window.campusAPI;
 
-      const classResult = (await api?.class?.getAll()) as Array<{ id: string; name: string }> ?? [];
-      setClasses(
-        classResult.map((c) => ({
+      if (api?.school) {
+        const resS = await api.school.get() as any;
+        if (resS?.data) setSchool(resS.data);
+      }
+
+      const classResult = (await api?.class?.getAll()) as any;
+      if (classResult?.data) {
+        setClasses(classResult.data.map((c: any) => ({
           id: String(c.id),
           name: String(c.name ?? ''),
-        }))
-      );
+        })));
+      }
 
-      const allStudents = (await api?.student?.getAll()) as Array<{ id: string; first_name?: string; last_name?: string; class_name?: string }> ?? [];
-      setStudents(
-        allStudents.map((s) => ({
-          id: String(s.id),
-          name: `${s.first_name ?? ''} ${s.last_name ?? ''}`.trim(),
-          class_name: String(s.class_name ?? ''),
-        }))
-      );
+      const allStudents = (await api?.student?.getAll()) as any;
+      if (allStudents?.data) {
+        setStudents(
+          allStudents.data.map((s: any) => ({
+            id: String(s.id),
+            name: `${s.last_name ?? ''} ${s.first_name ?? ''}`.trim(),
+            matricule: s.matricule,
+            class_name: String(s.class_name ?? ''),
+          }))
+        );
+      }
 
-      const paymentData: PaymentRecord[] = (await api?.payment?.getAll()) as PaymentRecord[] ?? [];
-      setPayments(paymentData as PaymentRecord[]);
+      const paymentData = (await api?.payment?.getAll()) as any;
+      if (paymentData?.data && Array.isArray(paymentData.data)) {
+        setPayments(paymentData.data);
+      } else if (Array.isArray(paymentData)) {
+        setPayments(paymentData);
+      } else {
+        setPayments([]);
+      }
     } catch {
-      // Dev mode
       setPayments([]);
     } finally {
       setLoading(false);
@@ -157,10 +182,9 @@ export const PaymentsPage: React.FC<PaymentsPageProps> = () => {
     fetchData();
   }, [fetchData]);
 
-  // ── Stats ───────────────────────────────────────────────────────────────
   const stats = useMemo(() => {
-    const total = payments.reduce((s, p) => s + p.amount, 0);
-    const paid = payments.reduce((s, p) => s + p.paid_amount, 0);
+    const total = payments.reduce((s, p) => s + (p.amount || 0), 0);
+    const paid = payments.reduce((s, p) => s + (p.paid_amount || 0), 0);
     const remaining = total - paid;
     const paidCount = payments.filter((p) => p.status === 'paye').length;
     const partialCount = payments.filter((p) => p.status === 'partiel').length;
@@ -168,7 +192,6 @@ export const PaymentsPage: React.FC<PaymentsPageProps> = () => {
     return { total, paid, remaining, paidCount, partialCount, unpaidCount };
   }, [payments]);
 
-  // ── Filtered payments ───────────────────────────────────────────────────
   const filteredPayments = useMemo(() => {
     return payments.filter((p) => {
       if (filterClass) {
@@ -181,7 +204,6 @@ export const PaymentsPage: React.FC<PaymentsPageProps> = () => {
     });
   }, [payments, filterClass, filterStatus, filterFeeType, students]);
 
-  // ── Searchable student options ──────────────────────────────────────────
   const filteredStudents = useMemo(() => {
     if (!studentSearch) return students;
     const q = studentSearch.toLowerCase();
@@ -190,7 +212,6 @@ export const PaymentsPage: React.FC<PaymentsPageProps> = () => {
     );
   }, [students, studentSearch]);
 
-  // ── Form helpers ────────────────────────────────────────────────────────
   const updateForm = useCallback(
     (field: string, value: string) => setForm((prev) => ({ ...prev, [field]: value })),
     []
@@ -201,16 +222,14 @@ export const PaymentsPage: React.FC<PaymentsPageProps> = () => {
     setStudentSearch('');
   }, []);
 
-  // ── Auto-generate reference ─────────────────────────────────────────────
   const autoReference = useCallback(() => {
     const now = new Date();
-    const prefix = 'PAY';
+    const prefix = 'REC';
     const datePart = now.toISOString().slice(0, 10).replace(/-/g, '');
     const rand = Math.floor(Math.random() * 10000).toString().padStart(4, '0');
     return `${prefix}-${datePart}-${rand}`;
   }, []);
 
-  // ── Submit payment ──────────────────────────────────────────────────────
   const handleSubmit = useCallback(async () => {
     if (!form.student_id) {
       showToast('Veuillez sélectionner un élève', 'error');
@@ -218,7 +237,7 @@ export const PaymentsPage: React.FC<PaymentsPageProps> = () => {
     }
     const amount = parseFloat(form.amount);
     if (isNaN(amount) || amount <= 0) {
-      showToast('Veuillez entrer un montant valide', 'error');
+      showToast('Veuillez entrer un montant total valide', 'error');
       return;
     }
     const paidAmount = parseFloat(form.paid_amount) || 0;
@@ -235,7 +254,7 @@ export const PaymentsPage: React.FC<PaymentsPageProps> = () => {
         date: form.date,
         status,
       });
-      showToast('Paiement enregistré avec succès', 'success');
+      showToast('Paiement et reçu enregistrés avec succès', 'success');
       setShowAddModal(false);
       resetForm();
       fetchData();
@@ -244,9 +263,9 @@ export const PaymentsPage: React.FC<PaymentsPageProps> = () => {
     }
   }, [form, showToast, resetForm, fetchData, autoReference]);
 
-  // ── Delete payment ──────────────────────────────────────────────────────
   const handleDelete = useCallback(
     async (record: PaymentRecord) => {
+      if (!window.confirm('Supprimer cet enregistrement de paiement ?')) return;
       try {
         await window.campusAPI?.db?.run('DELETE FROM payments WHERE id = ?', record.id);
         showToast('Paiement supprimé', 'success');
@@ -258,7 +277,51 @@ export const PaymentsPage: React.FC<PaymentsPageProps> = () => {
     [fetchData, showToast]
   );
 
-  // ── View payment history ────────────────────────────────────────────────
+  const handlePrintReceipt = async (record: PaymentRecord) => {
+    setGeneratingReceiptId(record.id);
+    try {
+      const student = students.find(s => s.id === record.student_id);
+      const buffer = await generatePaymentReceiptPdf(
+        {
+          name: school?.name || 'Établissement Campus360',
+          address: school?.address || 'N\'Djamena, Tchad',
+          phone: school?.phone || '+235 66 00 00 00',
+          academicYear: school?.academic_year || '2024-2025',
+          logo: school?.logo_path || undefined,
+          stamp: school?.stamp_path || undefined,
+        },
+        {
+          reference: record.reference || `REC-${record.id.slice(0, 8)}`,
+          studentName: record.student_name || student?.name || 'Élève',
+          matricule: student?.matricule || 'MAT-0000',
+          className: record.class_name || student?.class_name || 'Classe A',
+          feeType: record.fee_type,
+          amountTotal: record.amount,
+          amountPaid: record.paid_amount,
+          remainingAmount: Math.max(0, record.amount - record.paid_amount),
+          date: record.date,
+          cashierName: localStorage.getItem('admin_name') || 'Le Comptable',
+        }
+      );
+
+      if (buffer) {
+        const blob = new Blob([buffer as any], { type: 'application/pdf' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `recu-${record.reference || record.id}.pdf`;
+        a.click();
+        URL.revokeObjectURL(url);
+        showToast('Reçu PDF officiel généré avec succès.', 'success');
+      }
+    } catch (err) {
+      console.error('Error printing receipt PDF:', err);
+      showToast('Erreur lors de la génération du reçu PDF.', 'error');
+    } finally {
+      setGeneratingReceiptId(null);
+    }
+  };
+
   const viewHistory = useCallback(
     (record: PaymentRecord) => {
       const history = payments.filter((p) => p.student_id === record.student_id);
@@ -269,44 +332,45 @@ export const PaymentsPage: React.FC<PaymentsPageProps> = () => {
     [payments]
   );
 
-  // ── Table columns ───────────────────────────────────────────────────────
   const columns = useMemo(
     () => [
       { key: 'student_name', header: 'Élève' },
       {
         key: 'amount',
-        header: 'Montant',
+        header: 'Total Attendu',
         render: (r: PaymentRecord) => formatCurrency(r.amount),
       },
       {
         key: 'paid_amount',
-        header: 'Payé',
-        render: (r: PaymentRecord) => formatCurrency(r.paid_amount),
+        header: 'Montant Versé',
+        render: (r: PaymentRecord) => (
+          <span className="font-bold text-emerald-600">{formatCurrency(r.paid_amount)}</span>
+        ),
       },
       {
         key: 'remaining',
         header: 'Reste',
-        render: (r: PaymentRecord) => formatCurrency(r.amount - r.paid_amount),
-      },
-      {
-        key: 'fee_type',
-        header: 'Type frais',
         render: (r: PaymentRecord) => {
-          const map: Record<string, string> = {
-            inscription: 'Inscription',
-            scolarite: 'Scolarité',
-            transport: 'Transport',
-            cantine: 'Cantine',
-            autre: 'Autre',
-          };
-          return map[r.fee_type] || r.fee_type;
+          const rem = Math.max(0, r.amount - r.paid_amount);
+          return (
+            <span className={rem > 0 ? 'text-red-600 font-bold' : 'text-slate-400'}>
+              {formatCurrency(rem)}
+            </span>
+          );
         },
       },
       {
-        key: 'reference',
-        header: 'Référence',
+        key: 'fee_type',
+        header: 'Type Frais',
         render: (r: PaymentRecord) => (
-          <span className="font-mono text-xs">{r.reference}</span>
+          <span className="capitalize font-semibold text-slate-700">{r.fee_type}</span>
+        ),
+      },
+      {
+        key: 'reference',
+        header: 'N° Reçu',
+        render: (r: PaymentRecord) => (
+          <span className="font-mono text-xs text-slate-600">{r.reference}</span>
         ),
       },
       { key: 'date', header: 'Date' },
@@ -323,9 +387,20 @@ export const PaymentsPage: React.FC<PaymentsPageProps> = () => {
             <button
               onClick={(e) => {
                 e.stopPropagation();
+                handlePrintReceipt(r);
+              }}
+              disabled={generatingReceiptId === r.id}
+              className="text-emerald-700 hover:text-emerald-900 bg-emerald-50 hover:bg-emerald-100 px-2 py-1 rounded text-xs font-bold transition-colors cursor-pointer"
+              title="Télécharger le reçu officiel avec QR Code"
+            >
+              📄 {generatingReceiptId === r.id ? '...' : 'Reçu PDF'}
+            </button>
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
                 viewHistory(r);
               }}
-              className="text-campus-blue hover:text-navy-800 text-xs font-medium transition-colors"
+              className="text-blue-600 hover:text-blue-800 text-xs font-semibold cursor-pointer"
             >
               Historique
             </button>
@@ -334,38 +409,28 @@ export const PaymentsPage: React.FC<PaymentsPageProps> = () => {
                 e.stopPropagation();
                 handleDelete(r);
               }}
-              className="text-red-500 hover:text-red-700 text-xs font-medium transition-colors"
+              className="text-red-500 hover:text-red-700 text-xs font-semibold cursor-pointer"
             >
-              Supprimer
+              Suppr
             </button>
           </div>
         ),
       },
     ],
-    [handleDelete, viewHistory]
+    [handleDelete, viewHistory, generatingReceiptId]
   );
 
-  // ── History table columns ───────────────────────────────────────────────
   const historyColumns = useMemo(
     () => [
       { key: 'date', header: 'Date' },
       {
         key: 'fee_type',
         header: 'Type frais',
-        render: (r: PaymentRecord) => {
-          const map: Record<string, string> = {
-            inscription: 'Inscription',
-            scolarite: 'Scolarité',
-            transport: 'Transport',
-            cantine: 'Cantine',
-            autre: 'Autre',
-          };
-          return map[r.fee_type] || r.fee_type;
-        },
+        render: (r: PaymentRecord) => <span className="capitalize">{r.fee_type}</span>,
       },
       {
         key: 'amount',
-        header: 'Montant',
+        header: 'Montant Total',
         render: (r: PaymentRecord) => formatCurrency(r.amount),
       },
       {
@@ -386,8 +451,13 @@ export const PaymentsPage: React.FC<PaymentsPageProps> = () => {
     <div className="space-y-6">
       {/* Header */}
       <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold text-gray-900">Paiements</h1>
-        <Button onClick={() => setShowAddModal(true)}>Enregistrer un paiement</Button>
+        <div>
+          <h1 className="text-2xl font-bold text-gray-900">Paiements & Caisse</h1>
+          <p className="text-xs text-gray-500 mt-0.5">
+            Recouvrement, facturation, acomptes et génération de reçus officiels avec cachet
+          </p>
+        </div>
+        <Button onClick={() => setShowAddModal(true)}>+ Encaisser un paiement</Button>
       </div>
 
       {/* Stats bar */}
@@ -395,44 +465,38 @@ export const PaymentsPage: React.FC<PaymentsPageProps> = () => {
         <Card className="border-l-4 border-l-green-500">
           <div className="flex items-center justify-between">
             <div>
-              <p className="text-sm text-gray-500">Total payé</p>
-              <p className="text-xl font-bold text-green-700">{formatCurrency(stats.paid)}</p>
-              <p className="text-xs text-gray-400 mt-1">{stats.paidCount} paiement{stats.paidCount > 1 ? 's' : ''}</p>
+              <p className="text-xs font-bold text-gray-400 uppercase">Total Encaissé</p>
+              <p className="text-2xl font-extrabold text-green-700 mt-1">{formatCurrency(stats.paid)}</p>
+              <p className="text-xs text-gray-400 mt-1">{stats.paidCount} versements soldés</p>
             </div>
-            <div className="w-10 h-10 rounded-full bg-green-100 flex items-center justify-center">
-              <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
-                <path d="M10 2l2.5 5 5.5.8-4 3.9.9 5.3L10 14.5 5.1 17l.9-5.3-4-3.9L7.5 7 10 2z" fill="#22c55e" />
-              </svg>
+            <div className="w-10 h-10 rounded-full bg-green-100 flex items-center justify-center text-lg">
+              💰
             </div>
           </div>
         </Card>
+
         <Card className="border-l-4 border-l-amber-500">
           <div className="flex items-center justify-between">
             <div>
-              <p className="text-sm text-gray-500">Partiellement payé</p>
-              <p className="text-xl font-bold text-amber-700">{formatCurrency(stats.remaining)}</p>
-              <p className="text-xs text-gray-400 mt-1">{stats.partialCount} paiement{stats.partialCount > 1 ? 's' : ''}</p>
+              <p className="text-xs font-bold text-gray-400 uppercase">Reste sur Acomptes</p>
+              <p className="text-2xl font-extrabold text-amber-700 mt-1">{formatCurrency(stats.remaining)}</p>
+              <p className="text-xs text-gray-400 mt-1">{stats.partialCount} paiements partiels</p>
             </div>
-            <div className="w-10 h-10 rounded-full bg-amber-100 flex items-center justify-center">
-              <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
-                <circle cx="10" cy="10" r="7" stroke="#f59e0b" strokeWidth="2" />
-                <path d="M10 6v4l3 2" stroke="#f59e0b" strokeWidth="2" strokeLinecap="round" />
-              </svg>
+            <div className="w-10 h-10 rounded-full bg-amber-100 flex items-center justify-center text-lg">
+              ⏱
             </div>
           </div>
         </Card>
+
         <Card className="border-l-4 border-l-red-500">
           <div className="flex items-center justify-between">
             <div>
-              <p className="text-sm text-gray-500">Impayé</p>
-              <p className="text-xl font-bold text-red-700">{formatCurrency(stats.total - stats.paid)}</p>
-              <p className="text-xs text-gray-400 mt-1">{stats.unpaidCount} paiement{stats.unpaidCount > 1 ? 's' : ''}</p>
+              <p className="text-xs font-bold text-gray-400 uppercase">Créances Impayées</p>
+              <p className="text-2xl font-extrabold text-red-700 mt-1">{formatCurrency(Math.max(0, stats.total - stats.paid))}</p>
+              <p className="text-xs text-gray-400 mt-1">{stats.unpaidCount} factures en attente</p>
             </div>
-            <div className="w-10 h-10 rounded-full bg-red-100 flex items-center justify-center">
-              <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
-                <circle cx="10" cy="10" r="7" stroke="#ef4444" strokeWidth="2" />
-                <path d="M10 7v3M10 12.5v.5" stroke="#ef4444" strokeWidth="2" strokeLinecap="round" />
-              </svg>
+            <div className="w-10 h-10 rounded-full bg-red-100 flex items-center justify-center text-lg">
+              ⚠️
             </div>
           </div>
         </Card>
@@ -470,7 +534,7 @@ export const PaymentsPage: React.FC<PaymentsPageProps> = () => {
         {loading ? (
           <div className="py-12 text-center text-gray-400">Chargement...</div>
         ) : (
-          <Table columns={columns} data={filteredPayments} emptyMessage="Aucun paiement enregistré" />
+          <Table columns={columns} data={filteredPayments} emptyMessage="Aucun paiement enregistré." />
         )}
       </Card>
 
@@ -478,64 +542,66 @@ export const PaymentsPage: React.FC<PaymentsPageProps> = () => {
       <Modal
         isOpen={showAddModal}
         onClose={() => { setShowAddModal(false); resetForm(); }}
-        title="Enregistrer un paiement"
+        title="Encaisser un paiement / Émettre un reçu"
         footer={
           <>
             <Button variant="outline" onClick={() => { setShowAddModal(false); resetForm(); }}>
               Annuler
             </Button>
-            <Button onClick={handleSubmit}>Enregistrer</Button>
+            <Button onClick={handleSubmit}>Valider et Générer le reçu</Button>
           </>
         }
         size="lg"
       >
         <div className="space-y-4">
-          {/* Searchable student select */}
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Élève <span className="text-red-500">*</span>
+            <label className="block text-xs font-semibold text-gray-700 mb-1">
+              Élève concerné <span className="text-red-500">*</span>
             </label>
             <SearchInput
               value={studentSearch}
               onChange={setStudentSearch}
-              placeholder="Rechercher un élève..."
+              placeholder="Rechercher par nom ou classe..."
             />
             <select
               value={form.student_id}
               onChange={(e) => updateForm('student_id', e.target.value)}
-              size={5}
-              className="w-full border border-gray-300 rounded-lg mt-2 text-sm focus:outline-none focus:border-campus-blue"
+              size={4}
+              className="w-full border border-gray-300 rounded-lg mt-2 text-xs focus:outline-none focus:border-campus-blue p-2 bg-white"
             >
               <option value="" disabled>
                 {filteredStudents.length === 0 ? 'Aucun élève trouvé' : 'Sélectionner un élève'}
               </option>
               {filteredStudents.map((s) => (
                 <option key={s.id} value={s.id}>
-                  {s.name} — {s.class_name}
+                  {s.name} ({s.class_name || 'Sans classe'})
                 </option>
               ))}
             </select>
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-2 gap-3">
             <Input
-              label="Montant total"
+              label="Montant Total de la prestation (FCFA)"
               type="number"
               value={form.amount}
-              onChange={(e) => updateForm('amount', e.target.value)}
-              placeholder="0"
+              onChange={(e) => {
+                updateForm('amount', e.target.value);
+                if (!form.paid_amount) updateForm('paid_amount', e.target.value);
+              }}
+              placeholder="Ex: 50000"
               required
             />
             <Input
-              label="Montant payé"
+              label="Montant Versé / Encaissé (FCFA)"
               type="number"
               value={form.paid_amount}
               onChange={(e) => updateForm('paid_amount', e.target.value)}
-              placeholder="0"
+              placeholder="Ex: 25000"
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-2 gap-3">
             <Select
               label="Type de frais"
               value={form.fee_type}
@@ -543,20 +609,28 @@ export const PaymentsPage: React.FC<PaymentsPageProps> = () => {
               options={FEE_TYPE_SELECT}
               required
             />
+            <Select
+              label="Mode de règlement"
+              value={form.payment_method}
+              onChange={(e) => updateForm('payment_method', e.target.value)}
+              options={PAYMENT_METHODS}
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
             <Input
-              label="Date"
+              label="Date du paiement"
               type="date"
               value={form.date}
               onChange={(e) => updateForm('date', e.target.value)}
             />
+            <Input
+              label="N° Référence / Quittance"
+              value={form.reference}
+              onChange={(e) => updateForm('reference', e.target.value)}
+              placeholder="Laisser vide pour auto-génération"
+            />
           </div>
-
-          <Input
-            label="Référence"
-            value={form.reference}
-            onChange={(e) => updateForm('reference', e.target.value)}
-            placeholder="Auto-généré si vide"
-          />
         </div>
       </Modal>
 
@@ -564,11 +638,12 @@ export const PaymentsPage: React.FC<PaymentsPageProps> = () => {
       <Modal
         isOpen={showHistoryModal}
         onClose={() => setShowHistoryModal(false)}
-        title={`Historique des paiements — ${historyStudentName}`}
+        title={`Historique des versements — ${historyStudentName}`}
         size="lg"
       >
-        <Table columns={historyColumns} data={historyStudent} emptyMessage="Aucun paiement trouvé" />
+        <Table columns={historyColumns} data={historyStudent} emptyMessage="Aucun paiement trouvé." />
       </Modal>
     </div>
   );
 };
+

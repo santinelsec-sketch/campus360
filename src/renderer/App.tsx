@@ -12,6 +12,7 @@ import {
   SubscriptionStep,
   PaymentActivationStep,
 } from '../components/onboarding';
+import { LoginPage } from '../pages/auth';
 import type { OnboardingData, EstablishmentType, School, SubscriptionPack } from '../types';
 
 // ── Dev-mode guard ───────────────────────────────────────────────────────────
@@ -21,30 +22,42 @@ const isDev = typeof window.campusAPI === 'undefined';
 import { DashboardPage } from '../pages/dashboard';
 import { StudentsPage } from '../pages/students';
 import { StaffPage } from '../pages/staff';
+import { TeachersPage } from '../pages/teachers';
 import { ClassesPage } from '../pages/classes';
+import { SubjectsPage } from '../pages/subjects';
+import { TimetablePage } from '../pages/timetable';
 import { EnrollmentsPage } from '../pages/enrollments';
 import { GradesPage } from '../pages/grades';
 import { BulletinsPage } from '../pages/bulletins';
+import { CardsPage } from '../pages/cards';
 import { AttendancePage } from '../pages/attendance';
 import { PaymentsPage } from '../pages/payments';
+import { StatisticsPage } from '../pages/statistics';
 import { SettingsPage } from '../pages/settings';
+import { SubscriptionPage } from '../pages/subscription';
 
 // ── Page titles ─────────────────────────────────────────────────────────────
 const PAGE_META: Record<string, { title: string; subtitle?: string }> = {
   dashboard: { title: 'Tableau de bord', subtitle: "Vue d'ensemble de votre établissement" },
   students: { title: 'Élèves', subtitle: 'Gestion des élèves' },
   staff: { title: 'Personnel', subtitle: 'Gestion du personnel' },
+  teachers: { title: 'Enseignants', subtitle: 'Gestion du corps professoral' },
   classes: { title: 'Classes', subtitle: 'Gestion des classes' },
+  subjects: { title: 'Matières', subtitle: 'Gestion des matières et coefficients' },
+  timetable: { title: 'Emploi du temps', subtitle: 'Planning et gestion des cours' },
   enrollments: { title: 'Inscriptions', subtitle: 'Gestion des inscriptions' },
   grades: { title: 'Notes', subtitle: 'Saisie et gestion des notes' },
   bulletins: { title: 'Bulletins', subtitle: 'Génération des bulletins' },
+  cards: { title: 'Cartes scolaires', subtitle: 'Génération et impression des cartes élèves' },
   attendance: { title: 'Absences', subtitle: 'Suivi des absences' },
   payments: { title: 'Paiements', subtitle: 'Gestion des paiements' },
+  statistics: { title: 'Statistiques', subtitle: "Analyses et rapports d'établissement" },
   settings: { title: 'Paramètres', subtitle: "Configuration de l'application" },
+  subscription: { title: 'Abonnement', subtitle: 'Gestion de la licence et souscription' },
 };
 
-// ── App inner (needs Toast) ─────────────────────────────────────────────────
-type AppView = 'onboarding' | 'app';
+// ── App view types ──────────────────────────────────────────────────────────
+type AppView = 'onboarding' | 'login' | 'verify-email' | 'app';
 
 const AppInner: React.FC = () => {
   const { showToast } = useToast();
@@ -53,6 +66,15 @@ const AppInner: React.FC = () => {
   const [onboardingStep, setOnboardingStep] = useState(0);
   const [currentPage, setCurrentPage] = useState('dashboard');
   const [isChecking, setIsChecking] = useState(true);
+
+  // Authenticated user state
+  const [currentUser, setCurrentUser] = useState<any>(null);
+
+  // For unverified user redirected to OTP verification
+  const [unverifiedUser, setUnverifiedUser] = useState<{ userId: string; email: string } | null>(null);
+
+  // Optional DEV OTP code helper
+  const [devOtpHelper, setDevOtpHelper] = useState<string | undefined>(undefined);
 
   const [onboardingData, setOnboardingData] = useState<OnboardingData>({
     establishmentType: null,
@@ -68,26 +90,48 @@ const AppInner: React.FC = () => {
   // Admin user ID (created in step 5, used in step 6)
   const [adminUserId, setAdminUserId] = useState<string>('');
 
-  // ── On mount: check if school already exists ────────────────────────────
+  // ── On mount: check school existence and verify existing session ────────
   useEffect(() => {
-    const checkExisting = async () => {
+    const checkAuthAndSchool = async () => {
       if (isDev) {
-        // In dev mode (no Electron), always start onboarding
+        // In dev browser mode without Electron, start onboarding
         setIsChecking(false);
         return;
       }
       try {
         const school = await window.campusAPI!.school.get();
-        if (school) {
-          setView('app');
+        if (!school) {
+          // No school configured yet -> Go to onboarding
+          setView('onboarding');
+          setIsChecking(false);
+          return;
         }
+
+        // School exists -> check existing saved session
+        const storedToken = localStorage.getItem('campus360_session_token');
+        if (storedToken) {
+          try {
+            const sessionUser = await window.campusAPI!.auth.verifySession(storedToken);
+            if (sessionUser && sessionUser.id) {
+              setCurrentUser(sessionUser);
+              setView('app');
+              setIsChecking(false);
+              return;
+            }
+          } catch {
+            localStorage.removeItem('campus360_session_token');
+          }
+        }
+
+        // No active session -> require login
+        setView('login');
       } catch {
-        // No school found — start onboarding
+        setView('login');
       } finally {
         setIsChecking(false);
       }
     };
-    checkExisting();
+    checkAuthAndSchool();
   }, []);
 
   // ── Onboarding step navigation ──────────────────────────────────────────
@@ -105,7 +149,7 @@ const AppInner: React.FC = () => {
       const hashedPassword = await window.campusAPI!.auth.hashPassword(admin.password);
 
       // Create school
-      const schoolResult = await window.campusAPI!.school.create({
+      await window.campusAPI!.school.create({
         name: school.name,
         type: establishmentType,
         address: school.address,
@@ -122,6 +166,7 @@ const AppInner: React.FC = () => {
         `SELECT id FROM roles WHERE name = 'admin'`,
       )) as { id: string } | undefined;
       if (!roleRow) throw new Error('Rôle admin introuvable');
+
       await window.campusAPI!.db.run(
         `INSERT INTO users (id, full_name, email, password_hash, role_id, is_email_verified, is_active, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, 0, 1, datetime('now'), datetime('now'))`,
@@ -129,39 +174,112 @@ const AppInner: React.FC = () => {
       );
       setAdminUserId(userId);
 
-      // Create email verification
-      await window.campusAPI!.emailVerification.create(userId);
+      // Create email verification & send OTP
+      const res = await window.campusAPI!.emailVerification.create(userId);
+      if (res?.devOtpCode) {
+        setDevOtpHelper(res.devOtpCode);
+      }
+      if (res?.emailSent) {
+        showToast('Un email contenant votre code de confirmation vous a été envoyé.', 'info');
+      } else if (res?.emailError) {
+        showToast(res.emailError, 'warning');
+      }
 
       goNext();
-    } catch (err) {
+    } catch (err: any) {
       console.error('Account creation failed:', err);
-      showToast("Une erreur est survenue lors de la création du compte. Veuillez réessayer.", 'error');
+      showToast(err?.message || "Une erreur est survenue lors de la création du compte.", 'error');
     }
   }, [onboardingData, logoPreview, stampPreview, goNext, showToast]);
 
   // ── Step 6: Email verified → continue ───────────────────────────────────
-  const handleEmailVerified = useCallback(() => {
+  const handleEmailVerifiedInOnboarding = useCallback(() => {
+    showToast('Adresse email confirmée !', 'success');
     goNext();
-  }, [goNext]);
+  }, [goNext, showToast]);
 
   // ── Step 8: Payment success → switch to app ─────────────────────────────
-  const handlePaymentSuccess = useCallback(() => {
+  const handlePaymentSuccess = useCallback(async () => {
     if (isDev) {
-      // In dev mode, skip subscription persistence and go straight to app
       setView('app');
       return;
     }
     try {
-      // Mark email as verified
-      window.campusAPI!.db.run(
-        `UPDATE users SET is_email_verified = 1 WHERE email = ?`,
-        onboardingData.admin.email,
-      );
+      if (adminUserId) {
+        const session = await window.campusAPI!.auth.createSession(adminUserId);
+        if (session?.token) {
+          localStorage.setItem('campus360_session_token', session.token);
+          const user = await window.campusAPI!.auth.verifySession(session.token);
+          if (user) {
+            setCurrentUser(user);
+          }
+        }
+      }
     } catch (err) {
-      console.error('Failed to verify email in DB:', err);
+      console.error('Failed to initialize session after payment:', err);
     }
     setView('app');
-  }, [onboardingData.admin.email]);
+  }, [adminUserId]);
+
+  // ── Login Handlers ──────────────────────────────────────────────────────
+  const handleLoginSuccess = useCallback((data: { user: any; token: string }) => {
+    if (data?.token) {
+      localStorage.setItem('campus360_session_token', data.token);
+    }
+    setCurrentUser(data.user);
+    setView('app');
+    showToast(`Bienvenue ${data.user.full_name || ''} !`, 'success');
+  }, [showToast]);
+
+  const handleUnverifiedEmailFromLogin = useCallback((data: { userId: string; email: string }) => {
+    setUnverifiedUser(data);
+    setView('verify-email');
+    if (window.campusAPI?.emailVerification) {
+      window.campusAPI.emailVerification.create(data.userId)
+        .then((res) => {
+          if (res?.devOtpCode) setDevOtpHelper(res.devOtpCode);
+        })
+        .catch(() => {});
+    }
+    showToast('Veuillez saisir le code de confirmation envoyé à votre adresse email.', 'info');
+  }, [showToast]);
+
+  const handleStandaloneEmailVerified = useCallback(async () => {
+    showToast('Adresse email confirmée avec succès !', 'success');
+    if (unverifiedUser?.userId && window.campusAPI?.auth) {
+      try {
+        const session = await window.campusAPI.auth.createSession(unverifiedUser.userId);
+        if (session?.token) {
+          localStorage.setItem('campus360_session_token', session.token);
+          const user = await window.campusAPI.auth.verifySession(session.token);
+          if (user) {
+            setCurrentUser(user);
+            setView('app');
+            return;
+          }
+        }
+      } catch {
+        // fallback to login
+      }
+    }
+    setView('login');
+  }, [unverifiedUser, showToast]);
+
+  // ── Logout Handler ──────────────────────────────────────────────────────
+  const handleLogout = useCallback(async () => {
+    const token = localStorage.getItem('campus360_session_token');
+    if (token && window.campusAPI?.auth) {
+      try {
+        await window.campusAPI.auth.invalidateSession(token);
+      } catch {
+        // ignore
+      }
+    }
+    localStorage.removeItem('campus360_session_token');
+    setCurrentUser(null);
+    setView('login');
+    showToast('Vous avez été déconnecté.', 'info');
+  }, [showToast]);
 
   // ── Loading state ───────────────────────────────────────────────────────
   if (isChecking) {
@@ -172,6 +290,33 @@ const AppInner: React.FC = () => {
           <p className="text-sm text-gray-500">Chargement de Campus360...</p>
         </div>
       </div>
+    );
+  }
+
+  // ── Login view ──────────────────────────────────────────────────────────
+  if (view === 'login') {
+    return (
+      <LoginPage
+        onLoginSuccess={handleLoginSuccess}
+        onUnverifiedEmail={handleUnverifiedEmailFromLogin}
+        onStartOnboarding={() => {
+          setOnboardingStep(0);
+          setView('onboarding');
+        }}
+      />
+    );
+  }
+
+  // ── Standalone Email Verification view ──────────────────────────────────
+  if (view === 'verify-email' && unverifiedUser) {
+    return (
+      <EmailVerificationStep
+        email={unverifiedUser.email}
+        userId={unverifiedUser.userId}
+        initialDevOtp={devOtpHelper}
+        onVerified={handleStandaloneEmailVerified}
+        onBack={() => setView('login')}
+      />
     );
   }
 
@@ -248,7 +393,8 @@ const AppInner: React.FC = () => {
           <EmailVerificationStep
             email={onboardingData.admin.email}
             userId={adminUserId}
-            onVerified={handleEmailVerified}
+            initialDevOtp={devOtpHelper}
+            onVerified={handleEmailVerifiedInOnboarding}
             onBack={goBack}
           />
         );
@@ -295,20 +441,32 @@ const AppInner: React.FC = () => {
         return <StudentsPage onNavigate={setCurrentPage} />;
       case 'staff':
         return <StaffPage onNavigate={setCurrentPage} />;
+      case 'teachers':
+        return <TeachersPage />;
       case 'classes':
         return <ClassesPage onNavigate={setCurrentPage} />;
+      case 'subjects':
+        return <SubjectsPage />;
+      case 'timetable':
+        return <TimetablePage />;
       case 'enrollments':
         return <EnrollmentsPage onNavigate={setCurrentPage} />;
       case 'grades':
         return <GradesPage onNavigate={setCurrentPage} />;
       case 'bulletins':
         return <BulletinsPage onNavigate={setCurrentPage} />;
+      case 'cards':
+        return <CardsPage />;
       case 'attendance':
         return <AttendancePage onNavigate={setCurrentPage} />;
       case 'payments':
         return <PaymentsPage onNavigate={setCurrentPage} />;
+      case 'statistics':
+        return <StatisticsPage />;
       case 'settings':
         return <SettingsPage onNavigate={setCurrentPage} />;
+      case 'subscription':
+        return <SubscriptionPage />;
       default:
         return null;
     }
@@ -320,6 +478,8 @@ const AppInner: React.FC = () => {
       onNavigate={setCurrentPage}
       pageTitle={meta.title}
       pageSubtitle={meta.subtitle}
+      currentUser={currentUser}
+      onLogout={handleLogout}
     >
       {renderPage()}
     </MainLayout>

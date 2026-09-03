@@ -85,7 +85,7 @@ interface BackupRecord {
 
 // ── Tab definition ────────────────────────────────────────────────────────
 
-type TabId = 'etablissement' | 'annee' | 'utilisateurs' | 'securite' | 'abonnement' | 'sauvegarde';
+type TabId = 'etablissement' | 'annee' | 'utilisateurs' | 'permissions' | 'notifications' | 'securite' | 'abonnement' | 'sauvegarde';
 
 const TABS: { id: TabId; label: string; icon: React.ReactNode }[] = [
   {
@@ -115,6 +115,25 @@ const TABS: { id: TabId; label: string; icon: React.ReactNode }[] = [
       <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
         <circle cx="9" cy="6" r="3" stroke="currentColor" strokeWidth="1.5" />
         <path d="M3 16c0-3.3 2.7-6 6-6s6 2.7 6 6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      </svg>
+    ),
+  },
+  {
+    id: 'permissions',
+    label: 'Rôles & Permissions',
+    icon: (
+      <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+        <path d="M9 2l7 3v5c0 4.5-3 7-7 8-4-1-7-3.5-7-8V5l7-3z" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    ),
+  },
+  {
+    id: 'notifications',
+    label: 'SMS & Alertes',
+    icon: (
+      <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+        <path d="M15 12.5V8a6 6 0 10-12 0v4.5l-1.5 2h15l-1.5-2z" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M7.5 15.5a1.5 1.5 0 003 0" stroke="currentColor" strokeWidth="1.5" />
       </svg>
     ),
   },
@@ -813,6 +832,180 @@ export const SettingsPage: React.FC<SettingsPageProps> = () => {
                 />
               </div>
             </Modal>
+          </div>
+        )}
+
+        {/* ─── TAB: Permissions Matrix ───────────────────────────────── */}
+        {activeTab === 'permissions' && (
+          <div className="space-y-6">
+            <div>
+              <h2 className="text-xl font-bold text-gray-900">Matrice des Rôles & Permissions</h2>
+              <p className="text-xs text-gray-500 mt-0.5">
+                Contrôle d'accès strict côté local. Seul l'administrateur a accès aux paramètres et sauvegardes.
+              </p>
+            </div>
+
+            <Card padding="none">
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-100 font-bold text-slate-700 border-b">
+                    <tr>
+                      <th className="p-3">Module / Droit</th>
+                      <th className="p-3 text-center">👑 Administrateur</th>
+                      <th className="p-3 text-center">📁 Secrétaire</th>
+                      <th className="p-3 text-center">👨‍🏫 Enseignant</th>
+                      <th className="p-3 text-center">👮 Surveillant</th>
+                      <th className="p-3 text-center">💰 Comptable</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {[
+                      { module: 'Tableau de bord & KPIs', roles: [true, true, false, false, true] },
+                      { module: 'Gestion des Élèves (Créer, Editer, Supprimer)', roles: [true, true, false, false, false] },
+                      { module: 'Gestion des Classes & Matières', roles: [true, true, false, false, false] },
+                      { module: 'Emploi du temps (Édition)', roles: [true, true, false, false, false] },
+                      { module: 'Saisie des Notes & Examens', roles: [true, true, true, false, false] },
+                      { module: 'Verrouillage des Notes / Clôture Période', roles: [true, false, false, false, false] },
+                      { module: 'Appel d\'assiduité (Présences & Absences)', roles: [true, true, true, true, false] },
+                      { module: 'Encaissement & Caisse (Paiements, Reçus)', roles: [true, false, false, false, true] },
+                      { module: 'Génération Cartes Scolaires & Bulletins', roles: [true, true, false, false, false] },
+                      { module: 'Statistiques & Ratios Globaux', roles: [true, false, false, false, true] },
+                      { module: 'Paramètres Système & Sauvegardes SQLite', roles: [true, false, false, false, false] },
+                      { module: 'Gestion de la Licence & Abonnement', roles: [true, false, false, false, false] },
+                    ].map((row, i) => (
+                      <tr key={i} className="hover:bg-slate-50">
+                        <td className="p-3 font-semibold text-slate-800">{row.module}</td>
+                        {row.roles.map((granted, rIdx) => (
+                          <td key={rIdx} className="p-3 text-center">
+                            <span className={`inline-block w-5 h-5 rounded-full text-center leading-5 font-bold ${
+                              granted
+                                ? 'bg-emerald-100 text-emerald-700'
+                                : 'bg-slate-100 text-slate-300'
+                            }`}>
+                              {granted ? '✓' : '—'}
+                            </span>
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+
+            <div className="p-4 rounded-lg bg-blue-50 border border-blue-200 text-xs text-blue-800 flex items-start gap-2">
+              <span className="font-bold text-base">🛡</span>
+              <div>
+                <p className="font-bold">Sécurité d'application :</p>
+                <p className="mt-0.5">
+                  Les privilèges sont vérifiés et appliqués au niveau des handlers IPC sécurisés côté Electron. Les utilisateurs non-administrateurs ne peuvent en aucun cas exécuter de requêtes privilégiées.
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ─── TAB: Notifications & SMS ──────────────────────────────── */}
+        {activeTab === 'notifications' && (
+          <div className="space-y-6">
+            <div>
+              <h2 className="text-xl font-bold text-gray-900">SMS & Alertes Parents</h2>
+              <p className="text-xs text-gray-500 mt-0.5">
+                Configuration des modèles de messages automatiques pour les absences, retards et rappels financiers.
+              </p>
+            </div>
+
+            <Card>
+              <h3 className="text-sm font-bold text-slate-800 mb-3">Passerelle SMS & Fournisseur</h3>
+              <div className="grid grid-cols-2 gap-4">
+                <Select
+                  label="Passerelle active"
+                  value="local_sim"
+                  onChange={() => {}}
+                  options={[
+                    { value: 'local_sim', label: 'Simulateur Hors Ligne (Log local)' },
+                    { value: 'orange_sms', label: 'Orange SMS Africa API' },
+                    { value: 'mtn_sms', label: 'MTN SMS Gateway' },
+                    { value: 'twilio', label: 'Twilio SMS Gateway' },
+                  ]}
+                />
+                <Input
+                  label="Identifiant Émetteur (Sender ID)"
+                  value="CAMPUS360"
+                  onChange={() => {}}
+                  placeholder="Ex: LYCEE-EXCELLENCE"
+                />
+              </div>
+            </Card>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <Card>
+                <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider mb-2">
+                  🚫 Modèle : Absence constatée
+                </h3>
+                <textarea
+                  className="w-full p-2.5 text-xs font-mono border border-slate-300 rounded-lg bg-slate-50 focus:outline-none focus:border-campus-blue"
+                  rows={4}
+                  defaultValue="Bonjour {parent}, l'absence injustifiée de l'élève {eleve} (Classe: {classe}) a été constatée le {date}. Merci de contacter la vie scolaire."
+                />
+                <p className="text-[10px] text-slate-400 mt-1">Variables : {'{parent}'}, {'{eleve}'}, {'{classe}'}, {'{date}'}</p>
+              </Card>
+
+              <Card>
+                <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider mb-2">
+                  ⏱ Modèle : Retard en cours
+                </h3>
+                <textarea
+                  className="w-full p-2.5 text-xs font-mono border border-slate-300 rounded-lg bg-slate-50 focus:outline-none focus:border-campus-blue"
+                  rows={4}
+                  defaultValue="Alerte Retard : {eleve} est arrivé en retard de {duree} min ce matin ({date}) au cours de {matiere}."
+                />
+                <p className="text-[10px] text-slate-400 mt-1">Variables : {'{eleve}'}, {'{duree}'}, {'{date}'}, {'{matiere}'}</p>
+              </Card>
+
+              <Card>
+                <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider mb-2">
+                  💰 Modèle : Échéance scolarité
+                </h3>
+                <textarea
+                  className="w-full p-2.5 text-xs font-mono border border-slate-300 rounded-lg bg-slate-50 focus:outline-none focus:border-campus-blue"
+                  rows={4}
+                  defaultValue="Rappel CAMPUS360 : Un reliquat de {reste} FCFA reste dû sur la scolarité de {eleve}. Merci de vous acquitter auprès de la caisse."
+                />
+                <p className="text-[10px] text-slate-400 mt-1">Variables : {'{parent}'}, {'{eleve}'}, {'{reste}'}, {'{echeance}'}</p>
+              </Card>
+
+              <Card>
+                <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider mb-2">
+                  📄 Modèle : Bulletin disponible
+                </h3>
+                <textarea
+                  className="w-full p-2.5 text-xs font-mono border border-slate-300 rounded-lg bg-slate-50 focus:outline-none focus:border-campus-blue"
+                  rows={4}
+                  defaultValue="Le bulletin du {periode} de {eleve} est prêt. Moyenne: {moyenne}/20 (Rang: {rang}/{total}). Récupération au secrétariat."
+                />
+                <p className="text-[10px] text-slate-400 mt-1">Variables : {'{eleve}'}, {'{periode}'}, {'{moyenne}'}, {'{rang}'}, {'{total}'}</p>
+              </Card>
+            </div>
+
+            <Card>
+              <h3 className="text-xs font-bold text-slate-800 uppercase mb-3">Tester l'envoi d'un SMS</h3>
+              <div className="flex gap-3">
+                <Input
+                  label="Numéro de téléphone test"
+                  placeholder="+235 66 00 00 00 / +237 600..."
+                  className="flex-1"
+                />
+                <div className="flex items-end">
+                  <Button
+                    onClick={() => showToast('SMS de test simulé et consigné dans les logs locaux.', 'success')}
+                    className="bg-emerald-600 hover:bg-emerald-700"
+                  >
+                    🚀 Envoyer SMS Test
+                  </Button>
+                </div>
+              </div>
+            </Card>
           </div>
         )}
 

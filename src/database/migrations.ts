@@ -65,6 +65,51 @@ const migrations: Migration[] = [
       `CREATE INDEX IF NOT EXISTS idx_students_matricule ON students(matricule)`,
     ],
   },
+  {
+    version: 3,
+    name: 'campus360_complete_modules',
+    up: [
+      `CREATE TABLE IF NOT EXISTS timetables (
+        id          TEXT PRIMARY KEY,
+        school_id   TEXT REFERENCES schools(id) ON DELETE CASCADE,
+        class_id    TEXT NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+        subject_id  TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+        teacher_id  TEXT REFERENCES staff(id) ON DELETE SET NULL,
+        day_of_week TEXT NOT NULL,
+        start_time  TEXT NOT NULL,
+        end_time    TEXT NOT NULL,
+        room        TEXT,
+        created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_timetables_class_id  ON timetables(class_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_timetables_teacher_id ON timetables(teacher_id)`,
+      `CREATE TABLE IF NOT EXISTS notification_settings (
+        id          TEXT PRIMARY KEY,
+        school_id   TEXT REFERENCES schools(id) ON DELETE CASCADE,
+        event_type  TEXT NOT NULL,
+        template    TEXT NOT NULL,
+        channel     TEXT NOT NULL DEFAULT 'SMS',
+        is_enabled  INTEGER NOT NULL DEFAULT 1,
+        created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+      )`,
+    ],
+  },
+  {
+    version: 4,
+    name: 'email_verification_support',
+    up: [
+      `CREATE TABLE IF NOT EXISTS email_verifications (
+        id          TEXT PRIMARY KEY,
+        user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        code        TEXT NOT NULL,
+        expires_at  TEXT NOT NULL,
+        used        INTEGER NOT NULL DEFAULT 0,
+        attempts    INTEGER NOT NULL DEFAULT 0,
+        created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_email_verifications_user_id ON email_verifications(user_id)`,
+    ],
+  },
 ];
 
 /**

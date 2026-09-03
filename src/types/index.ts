@@ -101,6 +101,8 @@ export interface Staff {
   function: string;
   phone: string;
   email: string;
+  specialty?: string | null;
+  user_id?: string | null;
   status: 'active' | 'archived';
   created_at: string;
   updated_at: string;
@@ -112,7 +114,11 @@ export interface Class {
   name: string;
   level: string;
   division: string;
+  series?: string | null;
   capacity: number;
+  main_teacher_id?: string | null;
+  main_teacher_name?: string | null;
+  student_count?: number;
   established_at: string;
 }
 
@@ -121,7 +127,25 @@ export interface Subject {
   name: string;
   coefficient: number;
   class_id: string;
+  class_name?: string;
   teacher_id: string | null;
+  teacher_name?: string | null;
+}
+
+export interface TimetableEntry {
+  id: string;
+  school_id?: string;
+  class_id: string;
+  class_name?: string;
+  subject_id: string;
+  subject_name?: string;
+  teacher_id: string | null;
+  teacher_name?: string | null;
+  day_of_week: 'Lundi' | 'Mardi' | 'Mercredi' | 'Jeudi' | 'Vendredi' | 'Samedi';
+  start_time: string;
+  end_time: string;
+  room?: string | null;
+  created_at?: string;
 }
 
 export interface Enrollment {
@@ -142,6 +166,8 @@ export interface Grade {
   period_id: string;
   value: number;
   coefficient: number;
+  evaluation_type?: 'devoir' | 'composition' | 'examen';
+  status?: 'draft' | 'validated';
   observation: string;
   created_at: string;
   updated_at: string;
@@ -152,6 +178,7 @@ export interface Attendance {
   student_id: string;
   class_id: string;
   date: string;
+  time_slot?: string;
   status: 'present' | 'absent' | 'late' | 'excused';
   reason: string;
   duration: string;
@@ -170,6 +197,16 @@ export interface Payment {
   status: 'paid' | 'partial' | 'unpaid';
   created_at: string;
   updated_at: string;
+}
+
+export interface NotificationSetting {
+  id: string;
+  school_id?: string;
+  event_type: string;
+  template: string;
+  channel: 'SMS' | 'EMAIL' | 'APP';
+  is_enabled: boolean;
+  created_at: string;
 }
 
 export interface Subscription {
@@ -224,8 +261,12 @@ export interface Session {
 export interface DashboardStats {
   totalStudents: number;
   totalStaff: number;
+  totalTeachers: number;
   totalClasses: number;
+  totalPayments: number;
   absencesToday: number;
+  passRate: number;
+  alerts: Array<{ id: string; type: 'warning' | 'info' | 'error'; title: string; message: string }>;
 }
 
 export interface OnboardingData {
@@ -258,6 +299,7 @@ export const PACKS: PackInfo[] = [
 
 export const COLLEGE_LEVELS = ['6e', '5e', '4e', '3e'];
 export const LYCEE_LEVELS = ['Seconde', 'Premiere', 'Terminale'];
+export const LYCEE_SERIES = ['A', 'ABI', 'C', 'D', 'E', 'TI', 'F1', 'F2', 'F3', 'F4', 'G1', 'G2', 'G3'];
 
 export interface ActivityLog {
   id: string;

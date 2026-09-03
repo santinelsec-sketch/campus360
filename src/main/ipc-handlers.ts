@@ -8,7 +8,10 @@ import {
   verifyPassword,
   generateToken,
   generateVerificationCode,
+  hashVerificationCode,
+  verifyVerificationCode,
 } from './security';
+import { sendVerificationEmail } from './email-service';
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -111,6 +114,79 @@ export function registerAllHandlers(): void {
   // Auth
   // ========================================================================
 
+  ipcMain.handle('auth:login', safeHandler(async (_event, credentials: { email: string; password: string }) => {
+    const db = getDatabase();
+    const email = credentials?.email?.trim().toLowerCase();
+    const password = credentials?.password || '';
+
+    if (!email || !password) {
+      return { success: false, error: 'Veuillez saisir votre email et votre mot de passe.' };
+    }
+
+    const user = db.prepare(
+      `SELECT u.*, r.name AS role_name
+       FROM users u
+       LEFT JOIN roles r ON r.id = u.role_id
+       WHERE LOWER(u.email) = ?`
+    ).get(email) as {
+      id: string;
+      full_name: string;
+      email: string;
+      password_hash: string;
+      role_id: string;
+      role_name?: string;
+      is_email_verified: number;
+      is_active: number;
+    } | undefined;
+
+    if (!user) {
+      return { success: false, error: 'Identifiants invalides.' };
+    }
+
+    if (user.is_active === 0) {
+      return { success: false, error: 'Ce compte utilisateur a été désactivé.' };
+    }
+
+    const isValidPassword = await verifyPassword(user.password_hash, password);
+    if (!isValidPassword) {
+      return { success: false, error: 'Identifiants invalides.' };
+    }
+
+    if (user.is_email_verified === 0) {
+      return {
+        success: false,
+        unverified: true,
+        userId: user.id,
+        email: user.email,
+        fullName: user.full_name,
+        error: 'Votre adresse e-mail n\'est pas encore vérifiée.',
+      };
+    }
+
+    const token = generateToken();
+    const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+    const id = uuidv4();
+    db.prepare(
+      `INSERT INTO sessions (id, user_id, token, expires_at, is_active, created_at)
+       VALUES (?, ?, ?, ?, 1, datetime('now'))`
+    ).run(id, user.id, token, expiresAt);
+
+    return {
+      success: true,
+      data: {
+        token,
+        expires_at: expiresAt,
+        user: {
+          id: user.id,
+          full_name: user.full_name,
+          email: user.email,
+          role: user.role_name || 'admin',
+          is_email_verified: true,
+        },
+      },
+    };
+  }));
+
   ipcMain.handle('auth:hash-password', safeHandler(async (_event, password: string) => {
     const hash = await hashPassword(password);
     return { success: true, data: hash };
@@ -124,27 +200,63 @@ export function registerAllHandlers(): void {
   ipcMain.handle('auth:create-session', safeHandler(async (_event, userId: string) => {
     const db = getDatabase();
     const token = generateToken();
-    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
     const id = uuidv4();
     db.prepare(
-      `INSERT INTO sessions (id, user_id, token, expires_at, is_active)
-       VALUES (?, ?, ?, ?, 1)`
+      `INSERT INTO sessions (id, user_id, token, expires_at, is_active, created_at)
+       VALUES (?, ?, ?, ?, 1, datetime('now'))`
     ).run(id, userId, token, expiresAt);
     return { success: true, data: { id, token, expires_at: expiresAt } };
   }));
 
   ipcMain.handle('auth:verify-session', safeHandler((_event, token: string) => {
+    if (!token) return { success: false, data: null };
     const db = getDatabase();
     const row = db.prepare(
-      `SELECT s.*, u.full_name, u.email, u.role_id, u.is_active
+      `SELECT s.id AS session_id, s.token, s.expires_at,
+              u.id AS user_id, u.full_name, u.email, u.role_id, r.name AS role_name,
+              u.is_email_verified, u.is_active
        FROM sessions s
        JOIN users u ON u.id = s.user_id
+       LEFT JOIN roles r ON r.id = u.role_id
        WHERE s.token = ? AND s.is_active = 1 AND s.expires_at > datetime('now')`
-    ).get(token);
-    if (!row) {
+    ).get(token) as {
+      session_id: string;
+      token: string;
+      expires_at: string;
+      user_id: string;
+      full_name: string;
+      email: string;
+      role_id: string;
+      role_name?: string;
+      is_email_verified: number;
+      is_active: number;
+    } | undefined;
+
+    if (!row || row.is_active === 0) {
       return { success: false, data: null };
     }
-    return { success: true, data: row };
+
+    if (row.is_email_verified === 0) {
+      return {
+        success: false,
+        unverified: true,
+        userId: row.user_id,
+        email: row.email,
+        error: 'Adresse e-mail non vérifiée.',
+      };
+    }
+
+    return {
+      success: true,
+      data: {
+        id: row.user_id,
+        full_name: row.full_name,
+        email: row.email,
+        role: row.role_name || 'admin',
+        token: row.token,
+      },
+    };
   }));
 
   ipcMain.handle('auth:invalidate-session', safeHandler((_event, token: string) => {
@@ -402,8 +514,6 @@ export function registerAllHandlers(): void {
 
   ipcMain.handle('class:create', safeHandler((_event, data: Record<string, unknown>) => {
     const db = getDatabase();
-    // Resolve school_id server-side when the renderer doesn't supply it
-    // (the app is single-establishment).
     let schoolId = data.school_id as string | undefined;
     if (!schoolId) {
       const school = db.prepare(`SELECT id FROM schools LIMIT 1`).get() as { id: string } | undefined;
@@ -416,15 +526,17 @@ export function registerAllHandlers(): void {
     const id = uuidv4();
 
     db.prepare(
-      `INSERT INTO classes (id, school_id, name, level, division, capacity, established_at)
-       VALUES (?, ?, ?, ?, ?, ?, datetime('now'))`
+      `INSERT INTO classes (id, school_id, name, level, division, series, capacity, main_teacher_id, established_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
     ).run(
       id,
       schoolId,
       data.name,
       data.level ?? null,
       data.division ?? null,
+      data.series ?? null,
       data.capacity ?? null,
+      data.main_teacher_id ?? null,
     );
 
     const cls = db.prepare(`SELECT * FROM classes WHERE id = ?`).get(id);
@@ -434,9 +546,12 @@ export function registerAllHandlers(): void {
   ipcMain.handle('class:get-all', safeHandler(() => {
     const db = getDatabase();
     const rows = db.prepare(
-      `SELECT c.*, COUNT(s.id) AS student_count
+      `SELECT c.*,
+              st.first_name || ' ' || st.last_name AS main_teacher_name,
+              COUNT(s.id) AS student_count
        FROM classes c
        LEFT JOIN students s ON s.class_id = c.id AND s.status = 'active'
+       LEFT JOIN staff st ON st.id = c.main_teacher_id
        GROUP BY c.id
        ORDER BY c.level, c.division`
     ).all();
@@ -446,9 +561,12 @@ export function registerAllHandlers(): void {
   ipcMain.handle('class:get', safeHandler((_event, id: string) => {
     const db = getDatabase();
     const row = db.prepare(
-      `SELECT c.*, COUNT(s.id) AS student_count
+      `SELECT c.*,
+              st.first_name || ' ' || st.last_name AS main_teacher_name,
+              COUNT(s.id) AS student_count
        FROM classes c
        LEFT JOIN students s ON s.class_id = c.id AND s.status = 'active'
+       LEFT JOIN staff st ON st.id = c.main_teacher_id
        WHERE c.id = ?
        GROUP BY c.id`
     ).get(id);
@@ -458,12 +576,14 @@ export function registerAllHandlers(): void {
   ipcMain.handle('class:update', safeHandler((_event, data: Record<string, unknown>) => {
     const db = getDatabase();
     db.prepare(
-      `UPDATE classes SET name = ?, level = ?, division = ?, capacity = ? WHERE id = ?`
+      `UPDATE classes SET name = ?, level = ?, division = ?, series = ?, capacity = ?, main_teacher_id = ? WHERE id = ?`
     ).run(
       data.name,
       data.level ?? null,
       data.division ?? null,
+      data.series ?? null,
       data.capacity ?? null,
+      data.main_teacher_id ?? null,
       data.id,
     );
     const updated = db.prepare(`SELECT * FROM classes WHERE id = ?`).get(data.id);
@@ -727,29 +847,111 @@ export function registerAllHandlers(): void {
   // Email verification
   // ========================================================================
 
-  ipcMain.handle('email-verification:create', safeHandler((_event, userId: string) => {
+  const handleCreateOrResendOtp = async (userId: string) => {
     const db = getDatabase();
-    const id = uuidv4();
-    const code = generateVerificationCode();
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString(); // 10 minutes
+    if (!userId || typeof userId !== 'string') {
+      return { success: false, error: 'Identifiant utilisateur invalide.' };
+    }
 
+    const user = db.prepare(
+      `SELECT id, email, full_name, is_email_verified FROM users WHERE id = ?`
+    ).get(userId.trim()) as {
+      id: string;
+      email: string;
+      full_name: string;
+      is_email_verified: number;
+    } | undefined;
+
+    if (!user) {
+      return { success: false, error: 'Utilisateur introuvable.' };
+    }
+
+    if (user.is_email_verified === 1) {
+      return { success: false, error: 'Cette adresse e-mail est déjà vérifiée.' };
+    }
+
+    // Rate limiting: Maximum 1 nouvel OTP par minute pour cette adresse / utilisateur
+    const recent = db.prepare(
+      `SELECT created_at FROM email_verifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 1`
+    ).get(user.id) as { created_at: string } | undefined;
+
+    if (recent) {
+      const elapsedMs = Date.now() - new Date(recent.created_at).getTime();
+      if (elapsedMs < 60000) {
+        const remainingSec = Math.ceil((60000 - elapsedMs) / 1000);
+        return {
+          success: false,
+          error: `Veuillez patienter ${remainingSec} seconde(s) avant de demander un nouveau code.`,
+          retryAfter: remainingSec,
+        };
+      }
+    }
+
+    const id = uuidv4();
+    const code = generateVerificationCode(); // 6 digits (100000-999999)
+    const hashedCode = hashVerificationCode(code); // SHA-256 hash
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString(); // 10 minutes validity
+
+    // Invalidate any previous unused OTP codes for this user
+    db.prepare(`UPDATE email_verifications SET used = 1 WHERE user_id = ? AND used = 0`).run(user.id);
+
+    // Insert new OTP record with only the SHA-256 hash (never plaintext)
     db.prepare(
       `INSERT INTO email_verifications (id, user_id, code, expires_at, used, attempts, created_at)
        VALUES (?, ?, ?, ?, 0, 0, datetime('now'))`
-    ).run(id, userId, code, expiresAt);
+    ).run(id, user.id, hashedCode, expiresAt);
 
-    return { success: true, data: { id, code, expires_at: expiresAt } };
+    // Send verification email via Resend API
+    const emailResult = await sendVerificationEmail({
+      to: user.email,
+      code,
+      recipientName: user.full_name,
+    });
+
+    const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged;
+    const exposeDevOtp = isDev && process.env.DEV_MODE_EXPOSE_OTP === 'true';
+
+    if (exposeDevOtp) {
+      console.log(`[Auth DEV] 🔑 Code OTP généré pour <${user.email}> : ${code}`);
+    }
+
+    return {
+      success: true,
+      data: {
+        id,
+        emailSent: emailResult.success,
+        emailError: emailResult.success ? undefined : emailResult.error,
+        expires_at: expiresAt,
+        devOtpCode: exposeDevOtp ? code : undefined,
+      },
+    };
+  };
+
+  ipcMain.handle('email-verification:create', safeHandler(async (_event, userId: string) => {
+    return handleCreateOrResendOtp(userId);
+  }));
+
+  ipcMain.handle('email-verification:resend', safeHandler(async (_event, userId: string) => {
+    return handleCreateOrResendOtp(userId);
   }));
 
   ipcMain.handle('email-verification:verify', safeHandler(
-    (_event, userId: string, code: string) => {
+    (_event, userId: string, candidateCode: string) => {
       const db = getDatabase();
+      if (!userId || typeof userId !== 'string' || !candidateCode || typeof candidateCode !== 'string') {
+        return { success: false, error: 'Paramètres manquants ou invalides.' };
+      }
+
+      const cleanCode = candidateCode.trim();
+      if (!/^\d{6}$/.test(cleanCode)) {
+        return { success: false, error: 'Le code de vérification doit être composé de 6 chiffres.' };
+      }
 
       const row = db.prepare(
         `SELECT * FROM email_verifications
          WHERE user_id = ? AND used = 0
          ORDER BY created_at DESC LIMIT 1`
-      ).get(userId) as {
+      ).get(userId.trim()) as {
         id: string;
         attempts: number;
         expires_at: string;
@@ -758,42 +960,64 @@ export function registerAllHandlers(): void {
       } | undefined;
 
       if (!row) {
-        return { success: false, error: 'Aucun code de verification trouve.' };
+        return {
+          success: false,
+          error: 'Aucun code de vérification en attente. Veuillez demander un nouveau code.',
+        };
       }
 
-      // Check if expired
-      if (new Date(row.expires_at) < new Date()) {
-        return { success: false, error: 'Le code a expire.' };
+      // Check if expired (10 minutes)
+      if (new Date(row.expires_at).getTime() < Date.now()) {
+        db.prepare(`UPDATE email_verifications SET used = 1 WHERE id = ?`).run(row.id);
+        return {
+          success: false,
+          error: 'Le code de vérification a expiré (durée de validité : 10 minutes). Veuillez demander un nouveau code.',
+        };
       }
 
-      // Check if already used
-      if (row.used === 1) {
-        return { success: false, error: 'Le code a deja ete utilise.' };
-      }
-
-      // Check max attempts
+      // Check max attempts (5 maximum)
       if (row.attempts >= 5) {
-        return { success: false, error: 'Trop de tentatives. Veuillez demander un nouveau code.' };
+        db.prepare(`UPDATE email_verifications SET used = 1 WHERE id = ?`).run(row.id);
+        return {
+          success: false,
+          error: 'Trop de tentatives échouées (5/5). Ce code est invalidé. Veuillez demander un nouveau code.',
+        };
       }
 
-      // Validate code
-      if (row.code !== code) {
-        db.prepare(
-          `UPDATE email_verifications SET attempts = attempts + 1 WHERE id = ?`
-        ).run(row.id);
-        const remaining = 5 - row.attempts - 1;
-        return { success: false, error: `Code incorrect. ${remaining} tentative(s) restante(s).` };
+      // Validate code (SHA-256 timing-safe comparison)
+      const isValid = verifyVerificationCode(cleanCode, row.code);
+      if (!isValid) {
+        const nextAttempts = row.attempts + 1;
+        const remaining = Math.max(0, 5 - nextAttempts);
+
+        if (remaining === 0) {
+          db.prepare(`UPDATE email_verifications SET attempts = ?, used = 1 WHERE id = ?`).run(nextAttempts, row.id);
+          return {
+            success: false,
+            error: 'Code incorrect. Nombre maximal de tentatives atteint (5/5). Veuillez demander un nouveau code.',
+          };
+        } else {
+          db.prepare(`UPDATE email_verifications SET attempts = ? WHERE id = ?`).run(nextAttempts, row.id);
+          return {
+            success: false,
+            error: `Code incorrect. ${remaining} tentative(s) restante(s).`,
+          };
+        }
       }
 
-      // Success – mark as used
-      db.prepare(
-        `UPDATE email_verifications SET used = 1 WHERE id = ?`
-      ).run(row.id);
+      // Success – mark code as used
+      db.prepare(`UPDATE email_verifications SET used = 1 WHERE id = ?`).run(row.id);
 
-      // Mark user email as verified
+      // Mark user email as verified in SQLite
       db.prepare(
-        `UPDATE users SET is_email_verified = 1 WHERE id = ?`
-      ).run(userId);
+        `UPDATE users SET is_email_verified = 1, updated_at = datetime('now') WHERE id = ?`
+      ).run(userId.trim());
+
+      // Audit log entry
+      db.prepare(
+        `INSERT INTO audit_logs (id, user_id, action, module, details, created_at)
+         VALUES (?, ?, 'EMAIL_VERIFIED', 'AUTH', 'Email utilisateur validé avec succès par OTP', datetime('now'))`
+      ).run(uuidv4(), userId.trim());
 
       return { success: true };
     },
@@ -933,40 +1157,552 @@ export function registerAllHandlers(): void {
   }));
 
   // ========================================================================
-  // App stats
+  // Subjects
+  // ========================================================================
+
+  ipcMain.handle('subject:create', safeHandler((_event, data: Record<string, unknown>) => {
+    const db = getDatabase();
+    const id = uuidv4();
+    db.prepare(
+      `INSERT INTO subjects (id, name, coefficient, class_id, teacher_id)
+       VALUES (?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      data.name,
+      Number(data.coefficient) || 1,
+      data.class_id,
+      data.teacher_id ?? null,
+    );
+    const sub = db.prepare(`SELECT * FROM subjects WHERE id = ?`).get(id);
+    return { success: true, data: sub };
+  }));
+
+  ipcMain.handle('subject:get-all', safeHandler(() => {
+    const db = getDatabase();
+    const rows = db.prepare(
+      `SELECT s.*, c.name AS class_name, c.level AS class_level,
+              st.first_name || ' ' || st.last_name AS teacher_name
+       FROM subjects s
+       LEFT JOIN classes c ON c.id = s.class_id
+       LEFT JOIN staff st ON st.id = s.teacher_id
+       ORDER BY c.name, s.name`
+    ).all();
+    return { success: true, data: rows };
+  }));
+
+  ipcMain.handle('subject:get-by-class', safeHandler((_event, classId: string) => {
+    const db = getDatabase();
+    const rows = db.prepare(
+      `SELECT s.*, c.name AS class_name,
+              st.first_name || ' ' || st.last_name AS teacher_name
+       FROM subjects s
+       LEFT JOIN classes c ON c.id = s.class_id
+       LEFT JOIN staff st ON st.id = s.teacher_id
+       WHERE s.class_id = ?
+       ORDER BY s.name`
+    ).all(classId);
+    return { success: true, data: rows };
+  }));
+
+  ipcMain.handle('subject:update', safeHandler((_event, data: Record<string, unknown>) => {
+    const db = getDatabase();
+    db.prepare(
+      `UPDATE subjects SET name = ?, coefficient = ?, class_id = ?, teacher_id = ? WHERE id = ?`
+    ).run(
+      data.name,
+      Number(data.coefficient) || 1,
+      data.class_id,
+      data.teacher_id ?? null,
+      data.id,
+    );
+    const updated = db.prepare(`SELECT * FROM subjects WHERE id = ?`).get(data.id);
+    return { success: true, data: updated };
+  }));
+
+  ipcMain.handle('subject:delete', safeHandler((_event, id: string) => {
+    const db = getDatabase();
+    db.prepare(`DELETE FROM subjects WHERE id = ?`).run(id);
+    return { success: true };
+  }));
+
+  ipcMain.handle('subject:batch-create', safeHandler((_event, subjects: Array<Record<string, unknown>>) => {
+    const db = getDatabase();
+    const insertStmt = db.prepare(
+      `INSERT INTO subjects (id, name, coefficient, class_id, teacher_id)
+       VALUES (?, ?, ?, ?, ?)`
+    );
+
+    const transaction = db.transaction((list: Array<Record<string, unknown>>) => {
+      for (const item of list) {
+        insertStmt.run(
+          uuidv4(),
+          item.name,
+          Number(item.coefficient) || 1,
+          item.class_id,
+          item.teacher_id ?? null,
+        );
+      }
+    });
+
+    transaction(subjects);
+    return { success: true };
+  }));
+
+  // ========================================================================
+  // Timetable
+  // ========================================================================
+
+  ipcMain.handle('timetable:create', safeHandler((_event, data: Record<string, unknown>) => {
+    const db = getDatabase();
+    const id = uuidv4();
+    db.prepare(
+      `INSERT INTO timetables (id, school_id, class_id, subject_id, teacher_id, day_of_week, start_time, end_time, room, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
+    ).run(
+      id,
+      data.school_id ?? null,
+      data.class_id,
+      data.subject_id,
+      data.teacher_id ?? null,
+      data.day_of_week,
+      data.start_time,
+      data.end_time,
+      data.room ?? null,
+    );
+    const row = db.prepare(`SELECT * FROM timetables WHERE id = ?`).get(id);
+    return { success: true, data: row };
+  }));
+
+  ipcMain.handle('timetable:get-by-class', safeHandler((_event, classId: string) => {
+    const db = getDatabase();
+    const rows = db.prepare(
+      `SELECT t.*, c.name AS class_name, sub.name AS subject_name, sub.coefficient AS subject_coefficient,
+              st.first_name || ' ' || st.last_name AS teacher_name
+       FROM timetables t
+       LEFT JOIN classes c ON c.id = t.class_id
+       LEFT JOIN subjects sub ON sub.id = t.subject_id
+       LEFT JOIN staff st ON st.id = t.teacher_id
+       WHERE t.class_id = ?
+       ORDER BY CASE t.day_of_week
+         WHEN 'Lundi' THEN 1
+         WHEN 'Mardi' THEN 2
+         WHEN 'Mercredi' THEN 3
+         WHEN 'Jeudi' THEN 4
+         WHEN 'Vendredi' THEN 5
+         WHEN 'Samedi' THEN 6
+         ELSE 7 END, t.start_time`
+    ).all(classId);
+    return { success: true, data: rows };
+  }));
+
+  ipcMain.handle('timetable:get-by-teacher', safeHandler((_event, teacherId: string) => {
+    const db = getDatabase();
+    const rows = db.prepare(
+      `SELECT t.*, c.name AS class_name, sub.name AS subject_name,
+              st.first_name || ' ' || st.last_name AS teacher_name
+       FROM timetables t
+       LEFT JOIN classes c ON c.id = t.class_id
+       LEFT JOIN subjects sub ON sub.id = t.subject_id
+       LEFT JOIN staff st ON st.id = t.teacher_id
+       WHERE t.teacher_id = ?
+       ORDER BY CASE t.day_of_week
+         WHEN 'Lundi' THEN 1
+         WHEN 'Mardi' THEN 2
+         WHEN 'Mercredi' THEN 3
+         WHEN 'Jeudi' THEN 4
+         WHEN 'Vendredi' THEN 5
+         WHEN 'Samedi' THEN 6
+         ELSE 7 END, t.start_time`
+    ).all(teacherId);
+    return { success: true, data: rows };
+  }));
+
+  ipcMain.handle('timetable:check-conflicts', safeHandler((_event, data: Record<string, unknown>) => {
+    const db = getDatabase();
+    const { teacher_id, room, day_of_week, start_time, end_time, exclude_id } = data as {
+      teacher_id?: string;
+      room?: string;
+      day_of_week: string;
+      start_time: string;
+      end_time: string;
+      exclude_id?: string;
+    };
+
+    const conflicts: string[] = [];
+
+    // Check teacher overlap
+    if (teacher_id) {
+      const teacherConflict = db.prepare(
+        `SELECT t.*, c.name AS class_name, sub.name AS subject_name
+         FROM timetables t
+         JOIN classes c ON c.id = t.class_id
+         JOIN subjects sub ON sub.id = t.subject_id
+         WHERE t.teacher_id = ? AND t.day_of_week = ?
+           AND (t.start_time < ? AND t.end_time > ?)
+           AND (? IS NULL OR t.id != ?)`
+      ).get(teacher_id, day_of_week, end_time, start_time, exclude_id ?? null, exclude_id ?? null) as {
+        class_name: string;
+        subject_name: string;
+        start_time: string;
+        end_time: string;
+      } | undefined;
+
+      if (teacherConflict) {
+        conflicts.push(
+          `L'enseignant est déjà assigné au cours de ${teacherConflict.subject_name} en classe de ${teacherConflict.class_name} de ${teacherConflict.start_time} à ${teacherConflict.end_time}.`
+        );
+      }
+    }
+
+    // Check room overlap
+    if (room && room.trim()) {
+      const roomConflict = db.prepare(
+        `SELECT t.*, c.name AS class_name, sub.name AS subject_name
+         FROM timetables t
+         JOIN classes c ON c.id = t.class_id
+         JOIN subjects sub ON sub.id = t.subject_id
+         WHERE t.room = ? AND t.day_of_week = ?
+           AND (t.start_time < ? AND t.end_time > ?)
+           AND (? IS NULL OR t.id != ?)`
+      ).get(room.trim(), day_of_week, end_time, start_time, exclude_id ?? null, exclude_id ?? null) as {
+        class_name: string;
+        subject_name: string;
+        start_time: string;
+        end_time: string;
+      } | undefined;
+
+      if (roomConflict) {
+        conflicts.push(
+          `La salle ${room} est déjà occupée par la classe ${roomConflict.class_name} (${roomConflict.subject_name}) de ${roomConflict.start_time} à ${roomConflict.end_time}.`
+        );
+      }
+    }
+
+    return { success: true, hasConflicts: conflicts.length > 0, conflicts };
+  }));
+
+  ipcMain.handle('timetable:update', safeHandler((_event, data: Record<string, unknown>) => {
+    const db = getDatabase();
+    db.prepare(
+      `UPDATE timetables SET class_id = ?, subject_id = ?, teacher_id = ?, day_of_week = ?, start_time = ?, end_time = ?, room = ?
+       WHERE id = ?`
+    ).run(
+      data.class_id,
+      data.subject_id,
+      data.teacher_id ?? null,
+      data.day_of_week,
+      data.start_time,
+      data.end_time,
+      data.room ?? null,
+      data.id,
+    );
+    const updated = db.prepare(`SELECT * FROM timetables WHERE id = ?`).get(data.id);
+    return { success: true, data: updated };
+  }));
+
+  ipcMain.handle('timetable:delete', safeHandler((_event, id: string) => {
+    const db = getDatabase();
+    db.prepare(`DELETE FROM timetables WHERE id = ?`).run(id);
+    return { success: true };
+  }));
+
+  // ========================================================================
+  // Teachers (dedicated API)
+  // ========================================================================
+
+  ipcMain.handle('teacher:get-all', safeHandler(() => {
+    const db = getDatabase();
+    const rows = db.prepare(
+      `SELECT st.*, u.email AS user_email,
+              (SELECT COUNT(DISTINCT s.id) FROM subjects s WHERE s.teacher_id = st.id) AS subject_count,
+              (SELECT COUNT(DISTINCT s.class_id) FROM subjects s WHERE s.teacher_id = st.id) AS class_count
+       FROM staff st
+       LEFT JOIN users u ON u.id = st.user_id
+       WHERE st.function = 'Enseignant' AND st.status = 'active'
+       ORDER BY st.last_name, st.first_name`
+    ).all();
+    return { success: true, data: rows };
+  }));
+
+  ipcMain.handle('teacher:get-details', safeHandler((_event, id: string) => {
+    const db = getDatabase();
+    const teacher = db.prepare(
+      `SELECT st.*, u.email AS user_email, u.full_name AS user_name
+       FROM staff st
+       LEFT JOIN users u ON u.id = st.user_id
+       WHERE st.id = ?`
+    ).get(id);
+
+    if (!teacher) return { success: false, error: 'Enseignant introuvable.' };
+
+    const subjects = db.prepare(
+      `SELECT s.*, c.name AS class_name
+       FROM subjects s
+       JOIN classes c ON c.id = s.class_id
+       WHERE s.teacher_id = ?
+       ORDER BY c.name, s.name`
+    ).all(id);
+
+    const classes = db.prepare(
+      `SELECT DISTINCT c.*
+       FROM classes c
+       WHERE c.main_teacher_id = ? OR c.id IN (SELECT class_id FROM subjects WHERE teacher_id = ?)`
+    ).all(id, id);
+
+    const schedule = db.prepare(
+      `SELECT t.*, c.name AS class_name, sub.name AS subject_name
+       FROM timetables t
+       JOIN classes c ON c.id = t.class_id
+       JOIN subjects sub ON sub.id = t.subject_id
+       WHERE t.teacher_id = ?
+       ORDER BY CASE t.day_of_week
+         WHEN 'Lundi' THEN 1
+         WHEN 'Mardi' THEN 2
+         WHEN 'Mercredi' THEN 3
+         WHEN 'Jeudi' THEN 4
+         WHEN 'Vendredi' THEN 5
+         WHEN 'Samedi' THEN 6
+         ELSE 7 END, t.start_time`
+    ).all(id);
+
+    return {
+      success: true,
+      data: {
+        teacher,
+        subjects,
+        classes,
+        schedule,
+      },
+    };
+  }));
+
+  // ========================================================================
+  // Notifications Settings
+  // ========================================================================
+
+  ipcMain.handle('notification:get-all', safeHandler(() => {
+    const db = getDatabase();
+    const rows = db.prepare(`SELECT * FROM notification_settings ORDER BY event_type`).all();
+    return { success: true, data: rows };
+  }));
+
+  ipcMain.handle('notification:save', safeHandler((_event, data: Record<string, unknown>) => {
+    const db = getDatabase();
+    const id = (data.id as string) || uuidv4();
+    db.prepare(
+      `INSERT INTO notification_settings (id, event_type, template, channel, is_enabled, created_at)
+       VALUES (?, ?, ?, ?, ?, datetime('now'))
+       ON CONFLICT(id) DO UPDATE SET template = excluded.template, channel = excluded.channel, is_enabled = excluded.is_enabled`
+    ).run(
+      id,
+      data.event_type,
+      data.template,
+      data.channel || 'SMS',
+      data.is_enabled ? 1 : 0,
+    );
+    return { success: true };
+  }));
+
+  // ========================================================================
+  // Comprehensive Stats & Analytics
+  // ========================================================================
+
+  ipcMain.handle('stats:get-comprehensive', safeHandler(() => {
+    const db = getDatabase();
+
+    // 1. Enrollment stats
+    const totalStudents = (
+      db.prepare(`SELECT COUNT(*) AS count FROM students WHERE status = 'active'`).get() as { count: number }
+    ).count;
+
+    const boysCount = (
+      db.prepare(`SELECT COUNT(*) AS count FROM students WHERE status = 'active' AND gender = 'M'`).get() as { count: number }
+    ).count;
+
+    const girlsCount = (
+      db.prepare(`SELECT COUNT(*) AS count FROM students WHERE status = 'active' AND gender = 'F'`).get() as { count: number }
+    ).count;
+
+    const classDistribution = db.prepare(
+      `SELECT c.name AS class_name, c.level, COUNT(s.id) AS count, c.capacity
+       FROM classes c
+       LEFT JOIN students s ON s.class_id = c.id AND s.status = 'active'
+       GROUP BY c.id
+       ORDER BY c.level, c.division`
+    ).all();
+
+    // 2. Academic results
+    const gradeStats = db.prepare(
+      `SELECT c.name AS class_name,
+              ROUND(AVG(g.value), 2) AS average,
+              COUNT(g.id) AS total_grades,
+              SUM(CASE WHEN g.value >= 10 THEN 1 ELSE 0 END) AS passing_grades
+       FROM classes c
+       JOIN students s ON s.class_id = c.id AND s.status = 'active'
+       JOIN grades g ON g.student_id = s.id
+       GROUP BY c.id`
+    ).all();
+
+    const overallAverageRow = db.prepare(
+      `SELECT ROUND(AVG(value), 2) AS overall_avg FROM grades`
+    ).get() as { overall_avg: number | null };
+
+    const passRateRow = db.prepare(
+      `SELECT ROUND((SUM(CASE WHEN avg_val >= 10 THEN 1.0 ELSE 0.0 END) / COUNT(*)) * 100, 1) AS pass_rate
+       FROM (
+         SELECT student_id, AVG(value) AS avg_val
+         FROM grades
+         GROUP BY student_id
+       )`
+    ).get() as { pass_rate: number | null };
+
+    // 3. Attendance stats
+    const attendanceStats = db.prepare(
+      `SELECT status, COUNT(*) AS count
+       FROM attendance
+       GROUP BY status`
+    ).all();
+
+    const absencesByClass = db.prepare(
+      `SELECT c.name AS class_name, COUNT(a.id) AS count
+       FROM classes c
+       JOIN attendance a ON a.class_id = c.id AND a.status IN ('absent', 'late')
+       GROUP BY c.id
+       ORDER BY count DESC
+       LIMIT 10`
+    ).all();
+
+    // 4. Financial stats
+    const financialSummary = db.prepare(
+      `SELECT COALESCE(SUM(amount), 0) AS total_expected,
+              COALESCE(SUM(paid_amount), 0) AS total_collected,
+              COALESCE(SUM(amount - paid_amount), 0) AS total_remaining,
+              COUNT(id) AS total_invoices,
+              SUM(CASE WHEN status = 'paye' OR paid_amount >= amount THEN 1 ELSE 0 END) AS fully_paid_count,
+              SUM(CASE WHEN status = 'partiel' OR (paid_amount > 0 AND paid_amount < amount) THEN 1 ELSE 0 END) AS partial_paid_count,
+              SUM(CASE WHEN status = 'impaye' OR paid_amount = 0 THEN 1 ELSE 0 END) AS unpaid_count
+       FROM payments`
+    ).get();
+
+    const revenueByFeeType = db.prepare(
+      `SELECT fee_type,
+              COALESCE(SUM(paid_amount), 0) AS collected,
+              COALESCE(SUM(amount), 0) AS total
+       FROM payments
+       GROUP BY fee_type`
+    ).all();
+
+    return {
+      success: true,
+      data: {
+        totalStudents,
+        boysCount,
+        girlsCount,
+        classDistribution,
+        gradeStats,
+        overallAverage: overallAverageRow?.overall_avg ?? 0,
+        passRate: passRateRow?.pass_rate ?? 0,
+        attendanceStats,
+        absencesByClass,
+        financialSummary,
+        revenueByFeeType,
+      },
+    };
+  }));
+
+  // ========================================================================
+  // Enhanced App Stats (Dashboard)
   // ========================================================================
 
   ipcMain.handle('app:get-stats', safeHandler(() => {
     const db = getDatabase();
 
     const totalStudents = (
-      db.prepare(`SELECT COUNT(*) AS count FROM students WHERE status = 'active'`).get() as {
-        count: number;
-      }
+      db.prepare(`SELECT COUNT(*) AS count FROM students WHERE status = 'active'`).get() as { count: number }
     ).count;
 
     const totalStaff = (
-      db.prepare(`SELECT COUNT(*) AS count FROM staff WHERE status = 'active'`).get() as {
-        count: number;
-      }
+      db.prepare(`SELECT COUNT(*) AS count FROM staff WHERE status = 'active'`).get() as { count: number }
+    ).count;
+
+    const totalTeachers = (
+      db.prepare(`SELECT COUNT(*) AS count FROM staff WHERE status = 'active' AND function = 'Enseignant'`).get() as { count: number }
     ).count;
 
     const totalClasses = (
       db.prepare(`SELECT COUNT(*) AS count FROM classes`).get() as { count: number }
     ).count;
 
+    const totalPayments = (
+      db.prepare(`SELECT COALESCE(SUM(paid_amount), 0) AS total FROM payments`).get() as { total: number }
+    ).total;
+
     const absencesToday = (
-      db
-        .prepare(
-          `SELECT COUNT(*) AS count FROM attendance
-           WHERE date = date('now') AND status IN ('absent', 'late')`
-        )
-        .get() as { count: number }
+      db.prepare(
+        `SELECT COUNT(*) AS count FROM attendance
+         WHERE date = date('now') AND status IN ('absent', 'late')`
+      ).get() as { count: number }
     ).count;
+
+    const passRateRow = db.prepare(
+      `SELECT ROUND((SUM(CASE WHEN avg_val >= 10 THEN 1.0 ELSE 0.0 END) / COUNT(*)) * 100, 1) AS pass_rate
+       FROM (
+         SELECT student_id, AVG(value) AS avg_val
+         FROM grades
+         GROUP BY student_id
+       )`
+    ).get() as { pass_rate: number | null };
+
+    // Important Alerts
+    const alerts: Array<{ id: string; type: 'warning' | 'info' | 'error'; title: string; message: string }> = [];
+
+    // Alert 1: Unpaid students count
+    const unpaidRow = db.prepare(
+      `SELECT COUNT(*) AS count, COALESCE(SUM(amount - paid_amount), 0) AS remaining
+       FROM payments WHERE amount > paid_amount`
+    ).get() as { count: number; remaining: number };
+    if (unpaidRow && unpaidRow.count > 0) {
+      alerts.push({
+        id: 'unpaid-fees',
+        type: 'warning',
+        title: 'Paiements en attente',
+        message: `${unpaidRow.count} paiement(s) ont un solde restant dû de ${unpaidRow.remaining.toLocaleString('fr-FR')} FCFA.`,
+      });
+    }
+
+    // Alert 2: Recurring absences
+    const heavyAbsences = db.prepare(
+      `SELECT s.first_name, s.last_name, c.name AS class_name, COUNT(a.id) AS abs_count
+       FROM attendance a
+       JOIN students s ON s.id = a.student_id
+       JOIN classes c ON c.id = a.class_id
+       WHERE a.status IN ('absent', 'late')
+       GROUP BY a.student_id
+       HAVING abs_count >= 5
+       LIMIT 3`
+    ).all() as Array<{ first_name: string; last_name: string; class_name: string; abs_count: number }>;
+
+    if (heavyAbsences.length > 0) {
+      alerts.push({
+        id: 'heavy-absences',
+        type: 'error',
+        title: 'Absences critiques',
+        message: `${heavyAbsences.map(h => `${h.first_name} ${h.last_name} (${h.class_name}: ${h.abs_count} abs.)`).join(', ')} ont cumulé 5 absences ou plus.`,
+      });
+    }
 
     return {
       success: true,
-      data: { totalStudents, totalStaff, totalClasses, absencesToday },
+      data: {
+        totalStudents,
+        totalStaff,
+        totalTeachers,
+        totalClasses,
+        totalPayments,
+        absencesToday,
+        passRate: passRateRow?.pass_rate ?? 0,
+        alerts,
+      },
     };
   }));
 }
