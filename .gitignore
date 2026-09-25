@@ -1,9 +1,11 @@
 # Dependencies
 node_modules/
+server/node_modules/
 
 # Build output
 dist/
 release/
+server/dist/
 
 # Environment
 .env
@@ -15,6 +17,10 @@ data/
 data/*.db
 data/*.db-journal
 data/*.db-wal
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
 
 # Dev Seed Data
 seed/
@@ -36,3 +42,25 @@ Thumbs.db
 # Uploads
 uploads/*
 !uploads/.gitkeep
+
+# Runtime / Licence (fichiers générés au runtime, ne pas versionner)
+.license-clock-time.enc
+*.enc
+
+# Fichiers de debug / preuve temporaires
+proof-before.txt
+proof-after-step2.txt
+final-clock.txt
+final-format.txt
+step3-clock.txt
+step3-format.txt
+step4-clock.txt
+step4-format.txt
+
+# Lockfiles alternatifs (le projet utilise npm)
+pnpm-lock.yaml
+pnpm-workspace.yaml
+yarn.lock
+
+# Dossiers de tests locaux non intégrés
+test/
