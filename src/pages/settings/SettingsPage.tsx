@@ -83,9 +83,79 @@ interface BackupRecord {
   size: string;
 }
 
+interface BulletinSubjectGroupForm {
+  label: string;
+  subjects: string[];
+}
+
+interface BulletinCustomForm {
+  headerLines: string[];
+  titleTemplate: string;
+  signatureTitle: string;
+  signatureName: string;
+  signaturePlace: string;
+  groups: BulletinSubjectGroupForm[];
+}
+
+interface CardCustomForm {
+  headerFr: string;
+  headerAr: string;
+  cardTitle: string;
+  schoolTypeLabel: string;
+  quartier: string;
+  bp: string;
+  directorTitle: string;
+  directorPhones: string;
+  validityFr: string;
+  validityAr: string;
+  showFlag: boolean;
+  colors: {
+    background: string;
+    accent: string;
+    title: string;
+  };
+}
+
+const DEFAULT_BULLETIN_CUSTOM: BulletinCustomForm = {
+  headerLines: [
+    'RÉPUBLIQUE DU TCHAD',
+    'MINISTÈRE DE L\'ÉDUCATION NATIONALE ET DE LA PROMOTION CIVIQUE',
+    'DÉLÉGATION RÉGIONALE DE L\'ÉDUCATION NATIONALE',
+    'INSPECTION DÉPARTEMENTALE DE L\'ÉDUCATION NATIONALE',
+  ],
+  titleTemplate: 'BULLETIN DE NOTES DU {period}',
+  signatureTitle: 'Le Chef d\'Établissement',
+  signatureName: '',
+  signaturePlace: 'N\'Djamena',
+  groups: [
+    { label: 'Matières Littéraires', subjects: ['Français', 'Anglais', 'Arabe', 'Histoire-Géo', 'Philosophie'] },
+    { label: 'Matières Scientifiques', subjects: ['Mathématiques', 'Physique-Chimie', 'SVT', 'Informatique'] },
+    { label: 'Autres Matières', subjects: ['EPS', 'Dessin', 'Musique', 'Conduite'] },
+  ],
+};
+
+const DEFAULT_CARD_CUSTOM: CardCustomForm = {
+  headerFr: 'RÉPUBLIQUE DU TCHAD\nMINISTÈRE DE L\'ÉDUCATION NATIONALE',
+  headerAr: 'جمهورية تشاد\nوزارة التربية الوطنية',
+  cardTitle: 'CARTE D\'IDENTITÉ SCOLAIRE',
+  schoolTypeLabel: 'Le Collège Privé',
+  quartier: 'sis au Quartier Diguel Centre',
+  bp: 'B.P. 1234',
+  directorTitle: 'Le Fondateur',
+  directorPhones: '66 28 00 00 / 99 28 00 00',
+  validityFr: 'Cette carte est strictement personnelle et engage la responsabilité de son titulaire.',
+  validityAr: 'هذه البطاقة شخصية وصاحبها مسؤول عنها',
+  showFlag: true,
+  colors: {
+    background: '#EBF3FB',
+    accent: '#1E40AF',
+    title: '#0D3B66',
+  },
+};
+
 // ── Tab definition ────────────────────────────────────────────────────────
 
-type TabId = 'etablissement' | 'annee' | 'utilisateurs' | 'permissions' | 'notifications' | 'securite' | 'abonnement' | 'sauvegarde';
+type TabId = 'etablissement' | 'annee' | 'documents' | 'utilisateurs' | 'permissions' | 'notifications' | 'securite' | 'abonnement' | 'sauvegarde';
 
 const TABS: { id: TabId; label: string; icon: React.ReactNode }[] = [
   {
@@ -105,6 +175,16 @@ const TABS: { id: TabId; label: string; icon: React.ReactNode }[] = [
       <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
         <rect x="2" y="3" width="14" height="12" rx="2" stroke="currentColor" strokeWidth="1.5" />
         <path d="M6 1v4M12 1v4M2 7h14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      </svg>
+    ),
+  },
+  {
+    id: 'documents',
+    label: 'Documents & Modèles',
+    icon: (
+      <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+        <path d="M10.5 1.5H4.5C3.67 1.5 3 2.17 3 3v12c0 .83.67 1.5 1.5 1.5h9c.83 0 1.5-.67 1.5-1.5V6l-4.5-4.5z" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M10.5 1.5V6H15M6.75 9.75h4.5M6.75 12.75h4.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
       </svg>
     ),
   },
@@ -226,6 +306,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = () => {
   const [backups, setBackups] = useState<BackupRecord[]>([]);
   const [restoreDialog, setRestoreDialog] = useState<string | null>(null);
 
+  // ── Document customization state ─────────────────────────────────────────
+  const [bulletinCustom, setBulletinCustom] = useState<BulletinCustomForm>(DEFAULT_BULLETIN_CUSTOM);
+  const [cardCustom, setCardCustom] = useState<CardCustomForm>(DEFAULT_CARD_CUSTOM);
+  const [customSubTab, setCustomSubTab] = useState<'bulletin' | 'carte'>('bulletin');
+  const [newSubjectInput, setNewSubjectInput] = useState<{ [key: number]: string }>({});
+  const [savingCustom, setSavingCustom] = useState(false);
+
   // ════════════════════════════════════════════════════════════════════════
   // Data loading
   // ════════════════════════════════════════════════════════════════════════
@@ -249,20 +336,49 @@ export const SettingsPage: React.FC<SettingsPageProps> = () => {
 
   const loadAcademicData = useCallback(async () => {
     try {
-      const years = (await window.campusAPI?.db?.all('SELECT * FROM academic_years ORDER BY year DESC')) as AcademicYear[];
+      const years = await window.campusAPI?.settings?.academicYears?.list() as AcademicYear[];
       setAcademicYears(years ?? []);
       const cur = (years ?? []).find((y) => y.is_current) ?? (years ?? [])[0] ?? null;
       setCurrentYear(cur);
       if (cur) {
-        const per = (await window.campusAPI?.db?.all('SELECT * FROM grade_periods WHERE academic_year_id = ? ORDER BY start_date', cur.id)) as Period[];
+        const per = await window.campusAPI?.settings?.periods?.list(cur.id) as Period[];
         setPeriods(per ?? []);
+      }
+    } catch { /* dev mode */ }
+  }, []);
+
+  const loadCustomization = useCallback(async () => {
+    try {
+      const data = await window.campusAPI?.settings?.documentCustomization?.get() as {
+        bulletin?: Partial<BulletinCustomForm>;
+        card?: Partial<CardCustomForm>;
+      } | undefined;
+      if (data) {
+        if (data.bulletin) {
+          setBulletinCustom((prev) => ({
+            ...prev,
+            ...data.bulletin,
+            headerLines: data.bulletin?.headerLines ?? prev.headerLines,
+            groups: data.bulletin?.groups ?? prev.groups,
+          }));
+        }
+        if (data.card) {
+          setCardCustom((prev) => ({
+            ...prev,
+            ...data.card,
+            colors: {
+              ...prev.colors,
+              ...(data.card?.colors ?? {}),
+            },
+          }));
+        }
       }
     } catch { /* dev mode */ }
   }, []);
 
   const loadUsers = useCallback(async () => {
     try {
-      const data = (await window.campusAPI?.db?.all("SELECT u.id, u.full_name, u.email, r.name AS role, CASE u.is_active WHEN 1 THEN 'active' ELSE 'inactive' END AS status, u.created_at FROM users u LEFT JOIN roles r ON r.id = u.role_id ORDER BY u.created_at DESC")) as UserRecord[];
+      const data = await window.campusAPI?.settings?.users?.list() as UserRecord[];
       setUsers(data ?? []);
     } catch { /* dev mode */ }
   }, []);
@@ -271,7 +387,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = () => {
     try {
       const logs = (await window.campusAPI?.audit?.getLogs(50)) as AuditLog[];
       setAuditLogs((logs ?? []) as AuditLog[]);
-      const sess = (await window.campusAPI?.db?.all("SELECT s.id, u.full_name AS user_name, '' AS device, s.created_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.is_active = 1 ORDER BY s.created_at DESC")) as SessionRecord[];
+      const sess = await window.campusAPI?.settings?.sessions?.list() as SessionRecord[];
       setSessions(sess ?? []);
     } catch { /* dev mode */ }
   }, []);
@@ -287,15 +403,16 @@ export const SettingsPage: React.FC<SettingsPageProps> = () => {
 
   const loadBackups = useCallback(async () => {
     try {
-      const data = (await window.campusAPI?.db?.all('SELECT id, created_at AS date, size FROM backups ORDER BY created_at DESC')) as BackupRecord[];
+      const data = await window.campusAPI?.settings?.backups?.list() as BackupRecord[];
       setBackups(data ?? []);
     } catch { /* dev mode */ }
   }, []);
 
-  // Load school first, then subscription
+  // Load school first, then subscription & customization
   useEffect(() => {
     loadSchool();
-  }, [loadSchool]);
+    loadCustomization();
+  }, [loadSchool, loadCustomization]);
 
   useEffect(() => {
     loadSubscription();
@@ -304,10 +421,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = () => {
   // Load tab-specific data when tab changes
   useEffect(() => {
     if (activeTab === 'annee') loadAcademicData();
+    if (activeTab === 'documents') loadCustomization();
     if (activeTab === 'utilisateurs') loadUsers();
     if (activeTab === 'securite') loadSecurityData();
     if (activeTab === 'sauvegarde') loadBackups();
-  }, [activeTab, loadAcademicData, loadUsers, loadSecurityData, loadBackups]);
+  }, [activeTab, loadAcademicData, loadCustomization, loadUsers, loadSecurityData, loadBackups]);
 
   // ════════════════════════════════════════════════════════════════════════
   // Handlers — Etablissement
@@ -338,9 +456,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = () => {
   const handleCreateYear = useCallback(async () => {
     if (!newYearForm.year) return;
     try {
-      await window.campusAPI?.db?.run('INSERT INTO academic_years (school_id, year, start_date, end_date, is_current) VALUES (?, ?, ?, ?, 1)',
-        schoolInfo?.id ?? '', newYearForm.year, newYearForm.start_date, newYearForm.end_date
-      );
+      await window.campusAPI?.settings?.academicYears?.create({
+        schoolId: schoolInfo?.id ?? '', year: newYearForm.year,
+        startDate: newYearForm.start_date, endDate: newYearForm.end_date,
+      });
       showToast('Année scolaire créée', 'success');
       setShowNewYearModal(false);
       setNewYearForm({ year: '', start_date: '', end_date: '' });
@@ -353,10 +472,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = () => {
   const handleAddPeriod = useCallback(async () => {
     if (!currentYear || !periodForm.name) return;
     try {
-      await window.campusAPI?.db?.run(
-        'INSERT INTO grade_periods (id, academic_year_id, name, start_date, end_date) VALUES (?, ?, ?, ?, ?)',
-        crypto.randomUUID(), currentYear.id, periodForm.name, periodForm.start_date, periodForm.end_date
-      );
+      await window.campusAPI?.settings?.periods?.create({
+        academicYearId: currentYear.id, name: periodForm.name,
+        startDate: periodForm.start_date || null, endDate: periodForm.end_date || null,
+      });
       showToast('Période ajoutée', 'success');
       setShowPeriodModal(false);
       setPeriodForm({ name: '', start_date: '', end_date: '' });
@@ -368,13 +487,116 @@ export const SettingsPage: React.FC<SettingsPageProps> = () => {
 
   const handleDeletePeriod = useCallback(async (periodId: string) => {
     try {
-      await window.campusAPI?.db?.run('DELETE FROM grade_periods WHERE id = ?', periodId);
+      await window.campusAPI?.settings?.periods?.delete(periodId);
       showToast('Période supprimée', 'success');
       loadAcademicData();
     } catch {
       showToast('Erreur lors de la suppression', 'error');
     }
   }, [showToast, loadAcademicData]);
+
+  // ════════════════════════════════════════════════════════════════════════
+  // Handlers — Documents & Modèles
+  // ════════════════════════════════════════════════════════════════════════
+
+  const handleSaveCustomization = useCallback(async () => {
+    setSavingCustom(true);
+    try {
+      await window.campusAPI?.settings?.documentCustomization?.set({
+        bulletin: bulletinCustom,
+        card: cardCustom,
+      });
+      showToast('Modèles de documents enregistrés avec succès', 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Erreur lors de l\'enregistrement des modèles', 'error');
+    } finally {
+      setSavingCustom(false);
+    }
+  }, [bulletinCustom, cardCustom, showToast]);
+
+  const handleResetCustomization = useCallback(() => {
+    if (customSubTab === 'bulletin') {
+      setBulletinCustom(DEFAULT_BULLETIN_CUSTOM);
+      showToast('Modèle de bulletin réinitialisé par défaut', 'info');
+    } else {
+      setCardCustom(DEFAULT_CARD_CUSTOM);
+      showToast('Modèle de carte réinitialisé par défaut', 'info');
+    }
+  }, [customSubTab, showToast]);
+
+  const handleAddHeaderLine = useCallback(() => {
+    if (bulletinCustom.headerLines.length >= 8) {
+      showToast('Maximum 8 lignes d\'en-tête autorisées', 'error');
+      return;
+    }
+    setBulletinCustom((prev) => ({
+      ...prev,
+      headerLines: [...prev.headerLines, ''],
+    }));
+  }, [bulletinCustom.headerLines.length, showToast]);
+
+  const handleUpdateHeaderLine = useCallback((index: number, val: string) => {
+    setBulletinCustom((prev) => {
+      const next = [...prev.headerLines];
+      next[index] = val;
+      return { ...prev, headerLines: next };
+    });
+  }, []);
+
+  const handleRemoveHeaderLine = useCallback((index: number) => {
+    setBulletinCustom((prev) => ({
+      ...prev,
+      headerLines: prev.headerLines.filter((_, i) => i !== index),
+    }));
+  }, []);
+
+  const handleAddGroup = useCallback(() => {
+    if (bulletinCustom.groups.length >= 6) {
+      showToast('Maximum 6 groupes de matières autorisés', 'error');
+      return;
+    }
+    setBulletinCustom((prev) => ({
+      ...prev,
+      groups: [...prev.groups, { label: 'Nouveau Groupe', subjects: [] }],
+    }));
+  }, [bulletinCustom.groups.length, showToast]);
+
+  const handleUpdateGroupLabel = useCallback((index: number, label: string) => {
+    setBulletinCustom((prev) => {
+      const next = [...prev.groups];
+      next[index] = { ...next[index], label };
+      return { ...prev, groups: next };
+    });
+  }, []);
+
+  const handleRemoveGroup = useCallback((index: number) => {
+    setBulletinCustom((prev) => ({
+      ...prev,
+      groups: prev.groups.filter((_, i) => i !== index),
+    }));
+  }, []);
+
+  const handleAddSubjectToGroup = useCallback((groupIndex: number) => {
+    const raw = (newSubjectInput[groupIndex] || '').trim();
+    if (!raw) return;
+    setBulletinCustom((prev) => {
+      const next = [...prev.groups];
+      const grp = next[groupIndex];
+      if (grp.subjects.includes(raw)) return prev;
+      next[groupIndex] = { ...grp, subjects: [...grp.subjects, raw] };
+      return { ...prev, groups: next };
+    });
+    setNewSubjectInput((prev) => ({ ...prev, [groupIndex]: '' }));
+  }, [newSubjectInput]);
+
+  const handleRemoveSubjectFromGroup = useCallback((groupIndex: number, subjectName: string) => {
+    setBulletinCustom((prev) => {
+      const next = [...prev.groups];
+      const grp = next[groupIndex];
+      next[groupIndex] = { ...grp, subjects: grp.subjects.filter((s) => s !== subjectName) };
+      return { ...prev, groups: next };
+    });
+  }, []);
 
   // ════════════════════════════════════════════════════════════════════════
   // Handlers — Utilisateurs
@@ -386,13 +608,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = () => {
       return;
     }
     try {
-      const hash = await window.campusAPI?.auth?.hashPassword(userForm.password);
-      const roleRow = (await window.campusAPI?.db?.get('SELECT id FROM roles WHERE name = ?', userForm.role)) as { id: string } | undefined;
-      if (!roleRow) throw new Error('Rôle introuvable');
-      await window.campusAPI?.db?.run(
-        "INSERT INTO users (id, full_name, email, password_hash, role_id, is_email_verified, is_active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, 1, datetime('now'), datetime('now'))",
-        crypto.randomUUID(), userForm.full_name, userForm.email, hash, roleRow.id
-      );
+      await window.campusAPI?.settings?.users?.create({
+        fullName: userForm.full_name, email: userForm.email,
+        password: userForm.password, role: userForm.role,
+      });
       showToast('Utilisateur créé avec succès', 'success');
       setShowUserModal(false);
       setUserForm({ full_name: '', email: '', password: '', role: 'admin' });
@@ -405,7 +624,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = () => {
   const handleToggleUserStatus = useCallback(async (userId: string, currentStatus: string) => {
       const newActive = currentStatus === 'active' ? 0 : 1;
       try {
-        await window.campusAPI?.db?.run('UPDATE users SET is_active = ? WHERE id = ?', newActive, userId);
+        await window.campusAPI?.settings?.users?.setStatus(userId, newActive === 1);
         showToast(`Utilisateur ${newActive === 1 ? 'activé' : 'désactivé'}`, 'success');
       loadUsers();
     } catch {
@@ -415,7 +634,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = () => {
 
   const handleChangeRole = useCallback(async (userId: string, newRole: string) => {
     try {
-      await window.campusAPI?.db?.run('UPDATE users SET role_id = (SELECT id FROM roles WHERE name = ?) WHERE id = ?', newRole, userId);
+      await window.campusAPI?.settings?.users?.setRole(userId, newRole);
       showToast('Rôle mis à jour', 'success');
       loadUsers();
     } catch {
@@ -446,7 +665,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = () => {
 
   const handleLogoutAll = useCallback(async () => {
     try {
-      await window.campusAPI?.db?.run('UPDATE sessions SET is_active = 0');
+      await window.campusAPI?.settings?.sessions?.logoutAll();
       showToast('Toutes les sessions ont été invalidées', 'success');
       loadSecurityData();
     } catch {
@@ -777,6 +996,410 @@ export const SettingsPage: React.FC<SettingsPageProps> = () => {
           </div>
         )}
 
+        {/* ─── TAB: Documents & Modeles ──────────────────────────────── */}
+        {activeTab === 'documents' && (
+          <div className="space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h2 className="text-xl font-bold text-gray-900">Documents & Modèles</h2>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  Personnalisez l'en-tête officiel, les signatures et les regroupements de matières pour les bulletins et cartes scolaires.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button variant="outline" size="sm" onClick={handleResetCustomization}>
+                  Réinitialiser
+                </Button>
+                <Button size="sm" onClick={handleSaveCustomization} disabled={savingCustom}>
+                  {savingCustom ? 'Enregistrement...' : 'Enregistrer les modèles'}
+                </Button>
+              </div>
+            </div>
+
+            {/* Subtabs: Bulletin vs Carte */}
+            <div className="flex border-b border-gray-200">
+              <button
+                type="button"
+                onClick={() => setCustomSubTab('bulletin')}
+                className={`flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition-colors ${
+                  customSubTab === 'bulletin'
+                    ? 'border-campus-blue text-campus-blue'
+                    : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
+                }`}
+              >
+                <svg className="w-4 h-4 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
+                <span>Modèle Bulletin Officiel (Style Tchad)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setCustomSubTab('carte')}
+                className={`flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition-colors ${
+                  customSubTab === 'carte'
+                    ? 'border-campus-blue text-campus-blue'
+                    : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
+                }`}
+              >
+                <svg className="w-4 h-4 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V8a2 2 0 00-2-2h-5m-4 0V5a2 2 0 012-2h2a2 2 0 012 2v1m-6 0h6" /></svg>
+                <span>Modèle Carte d'Identité Scolaire (Bilingue)</span>
+              </button>
+            </div>
+
+            {/* ── Subtab: Bulletin ── */}
+            {customSubTab === 'bulletin' && (
+              <div className="space-y-6">
+                {/* En-têtes officiels */}
+                <Card>
+                  <div className="flex items-center justify-between mb-4">
+                    <div>
+                      <h3 className="text-sm font-bold text-gray-900">En-tête Officiel (Bloc Haut Gauche)</h3>
+                      <p className="text-xs text-gray-500">Lignes hiérarchiques officielles affichées en haut du bulletin.</p>
+                    </div>
+                    {bulletinCustom.headerLines.length < 8 && (
+                      <Button variant="outline" size="sm" onClick={handleAddHeaderLine}>
+                        + Ajouter une ligne
+                      </Button>
+                    )}
+                  </div>
+                  <div className="space-y-2">
+                    {bulletinCustom.headerLines.map((line, idx) => (
+                      <div key={idx} className="flex items-center gap-2">
+                        <span className="text-xs font-mono text-gray-400 w-6 text-right">{idx + 1}.</span>
+                        <input
+                          type="text"
+                          value={line}
+                          onChange={(e) => handleUpdateHeaderLine(idx, e.target.value)}
+                          placeholder={`Ligne d'en-tête ${idx + 1}`}
+                          className="flex-1 px-3 py-1.5 text-xs border border-gray-300 rounded-lg focus:outline-none focus:border-campus-blue"
+                        />
+                        {bulletinCustom.headerLines.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveHeaderLine(idx)}
+                            className="text-red-400 hover:text-red-600 p-1 text-xs"
+                            title="Supprimer la ligne"
+                          >
+                            ✕
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </Card>
+
+                {/* Titre & Signataire */}
+                <Card>
+                  <h3 className="text-sm font-bold text-gray-900 mb-4">Titre & Signature</h3>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="md:col-span-2">
+                      <Input
+                        label="Gabarit du Titre"
+                        value={bulletinCustom.titleTemplate}
+                        onChange={(e) => setBulletinCustom((p) => ({ ...p, titleTemplate: e.target.value }))}
+                        placeholder="BULLETIN DE NOTES DU {period}"
+                      />
+                      <p className="text-[11px] text-gray-400 mt-1">La variable <code className="bg-gray-100 px-1 py-0.5 rounded text-gray-700 font-mono">{'{period}'}</code> sera automatiquement remplacée par le trimestre ou semestre sélectionné.</p>
+                    </div>
+                    <Input
+                      label="Lieu d'émission"
+                      value={bulletinCustom.signaturePlace}
+                      onChange={(e) => setBulletinCustom((p) => ({ ...p, signaturePlace: e.target.value }))}
+                      placeholder="Ex: N'Djamena"
+                    />
+                    <Input
+                      label="Titre du Signataire"
+                      value={bulletinCustom.signatureTitle}
+                      onChange={(e) => setBulletinCustom((p) => ({ ...p, signatureTitle: e.target.value }))}
+                      placeholder="Ex: Le Chef d'Établissement"
+                    />
+                    <div className="md:col-span-2">
+                      <Input
+                        label="Nom du Signataire (Optionnel)"
+                        value={bulletinCustom.signatureName}
+                        onChange={(e) => setBulletinCustom((p) => ({ ...p, signatureName: e.target.value }))}
+                        placeholder="Ex: M. Mahamat Saleh"
+                      />
+                    </div>
+                  </div>
+                </Card>
+
+                {/* Regroupements de matières */}
+                <Card>
+                  <div className="flex items-center justify-between mb-4">
+                    <div>
+                      <h3 className="text-sm font-bold text-gray-900">Regroupement des Matières (Sous-Totaux)</h3>
+                      <p className="text-xs text-gray-500">
+                        Permet de scinder les matières en groupes (ex: Littéraires, Scientifiques) pour afficher les sous-totaux et sous-moyennes.
+                      </p>
+                    </div>
+                    {bulletinCustom.groups.length < 6 && (
+                      <Button variant="outline" size="sm" onClick={handleAddGroup}>
+                        + Ajouter un groupe
+                      </Button>
+                    )}
+                  </div>
+
+                  <div className="space-y-4">
+                    {bulletinCustom.groups.map((grp, gIdx) => (
+                      <div key={gIdx} className="p-4 rounded-lg border border-gray-200 bg-gray-50 space-y-3">
+                        <div className="flex items-center justify-between gap-3">
+                          <input
+                            type="text"
+                            value={grp.label}
+                            onChange={(e) => handleUpdateGroupLabel(gIdx, e.target.value)}
+                            className="font-semibold text-xs text-gray-800 bg-white px-2.5 py-1 border border-gray-300 rounded focus:outline-none focus:border-campus-blue"
+                            placeholder="Nom du groupe"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveGroup(gIdx)}
+                            className="text-red-400 hover:text-red-600 text-xs font-medium"
+                          >
+                            Supprimer le groupe
+                          </button>
+                        </div>
+
+                        {/* Matières incluses */}
+                        <div className="space-y-2">
+                          <p className="text-[11px] font-medium text-gray-600">Matières associées :</p>
+                          <div className="flex flex-wrap gap-1.5 min-h-[28px]">
+                            {grp.subjects.length === 0 ? (
+                              <span className="text-[11px] text-gray-400 italic">Aucune matière affectée</span>
+                            ) : (
+                              grp.subjects.map((sub, sIdx) => (
+                                <span
+                                  key={sIdx}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs bg-blue-100 text-blue-800 font-medium"
+                                >
+                                  {sub}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveSubjectFromGroup(gIdx, sub)}
+                                    className="hover:text-red-600 font-bold ml-0.5"
+                                  >
+                                    ×
+                                  </button>
+                                </span>
+                              ))
+                            )}
+                          </div>
+
+                          {/* Ajouter matière au groupe */}
+                          <div className="flex gap-2 pt-1 max-w-sm">
+                            <input
+                              type="text"
+                              value={newSubjectInput[gIdx] || ''}
+                              onChange={(e) => setNewSubjectInput((p) => ({ ...p, [gIdx]: e.target.value }))}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  handleAddSubjectToGroup(gIdx);
+                                }
+                              }}
+                              placeholder="Nom de la matière (ex: Français)"
+                              className="flex-1 px-2.5 py-1 text-xs border border-gray-300 rounded bg-white focus:outline-none focus:border-campus-blue"
+                            />
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => handleAddSubjectToGroup(gIdx)}
+                            >
+                              Ajouter
+                            </Button>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </Card>
+              </div>
+            )}
+
+            {/* ── Subtab: Carte d'Identite Scolaire ── */}
+            {customSubTab === 'carte' && (
+              <div className="space-y-6">
+                {/* Recto bilingue */}
+                <Card>
+                  <h3 className="text-sm font-bold text-gray-900 mb-4">Recto de la Carte (Bilingue Français / Arabe)</h3>
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-xs font-medium text-gray-700 mb-1">En-tête officiel Français</label>
+                        <textarea
+                          rows={3}
+                          value={cardCustom.headerFr}
+                          onChange={(e) => setCardCustom((p) => ({ ...p, headerFr: e.target.value }))}
+                          placeholder="RÉPUBLIQUE DU TCHAD&#10;MINISTÈRE DE L'ÉDUCATION NATIONALE"
+                          className="w-full px-3 py-2 text-xs border border-gray-300 rounded-lg focus:outline-none focus:border-campus-blue"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-gray-700 mb-1">En-tête officiel Arabe</label>
+                        <textarea
+                          rows={3}
+                          dir="rtl"
+                          value={cardCustom.headerAr}
+                          onChange={(e) => setCardCustom((p) => ({ ...p, headerAr: e.target.value }))}
+                          placeholder="جمهورية تشاد&#10;وزارة التربية الوطنية"
+                          className="w-full px-3 py-2 text-xs border border-gray-300 rounded-lg focus:outline-none focus:border-campus-blue font-sans text-right"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <Input
+                        label="Titre de la Carte"
+                        value={cardCustom.cardTitle}
+                        onChange={(e) => setCardCustom((p) => ({ ...p, cardTitle: e.target.value }))}
+                        placeholder="CARTE D'IDENTITÉ SCOLAIRE"
+                      />
+                      <div className="flex items-center gap-2 pt-6">
+                        <input
+                          type="checkbox"
+                          id="showFlagCheck"
+                          checked={cardCustom.showFlag}
+                          onChange={(e) => setCardCustom((p) => ({ ...p, showFlag: e.target.checked }))}
+                          className="h-4 w-4 rounded border-gray-300 text-campus-blue focus:ring-campus-blue"
+                        />
+                        <label htmlFor="showFlagCheck" className="text-xs font-medium text-gray-700 cursor-pointer">
+                          Afficher le drapeau officiel au recto
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+                </Card>
+
+                {/* Verso & Etablissement */}
+                <Card>
+                  <h3 className="text-sm font-bold text-gray-900 mb-4">Verso — Informations & Responsables</h3>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <Input
+                      label="Type d'établissement"
+                      value={cardCustom.schoolTypeLabel}
+                      onChange={(e) => setCardCustom((p) => ({ ...p, schoolTypeLabel: e.target.value }))}
+                      placeholder="Ex: Le Collège Privé"
+                    />
+                    <Input
+                      label="Quartier / Emplacement"
+                      value={cardCustom.quartier}
+                      onChange={(e) => setCardCustom((p) => ({ ...p, quartier: e.target.value }))}
+                      placeholder="Ex: sis au Quartier Diguel Centre"
+                    />
+                    <Input
+                      label="Boîte Postale (B.P.)"
+                      value={cardCustom.bp}
+                      onChange={(e) => setCardCustom((p) => ({ ...p, bp: e.target.value }))}
+                      placeholder="Ex: B.P. 1234"
+                    />
+                    <Input
+                      label="Titre du Responsable"
+                      value={cardCustom.directorTitle}
+                      onChange={(e) => setCardCustom((p) => ({ ...p, directorTitle: e.target.value }))}
+                      placeholder="Ex: Le Fondateur ou Le Directeur"
+                    />
+                    <div className="md:col-span-2">
+                      <Input
+                        label="Téléphones de la Direction / Urgences"
+                        value={cardCustom.directorPhones}
+                        onChange={(e) => setCardCustom((p) => ({ ...p, directorPhones: e.target.value }))}
+                        placeholder="Ex: 66 28 00 00 / 99 28 00 00"
+                      />
+                    </div>
+                  </div>
+                </Card>
+
+                {/* Mentions de validite */}
+                <Card>
+                  <h3 className="text-sm font-bold text-gray-900 mb-4">Verso — Mentions de Validité</h3>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-medium text-gray-700 mb-1">Mention de validité (Français)</label>
+                      <textarea
+                        rows={3}
+                        value={cardCustom.validityFr}
+                        onChange={(e) => setCardCustom((p) => ({ ...p, validityFr: e.target.value }))}
+                        placeholder="Cette carte est strictement personnelle et engage la responsabilité de son titulaire."
+                        className="w-full px-3 py-2 text-xs border border-gray-300 rounded-lg focus:outline-none focus:border-campus-blue"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-gray-700 mb-1">Mention de validité (Arabe)</label>
+                      <textarea
+                        rows={3}
+                        dir="rtl"
+                        value={cardCustom.validityAr}
+                        onChange={(e) => setCardCustom((p) => ({ ...p, validityAr: e.target.value }))}
+                        placeholder="هذه البطاقة شخصية وصاحبها مسؤول عنها"
+                        className="w-full px-3 py-2 text-xs border border-gray-300 rounded-lg focus:outline-none focus:border-campus-blue font-sans text-right"
+                      />
+                    </div>
+                  </div>
+                </Card>
+
+                {/* Palette de couleurs */}
+                <Card>
+                  <h3 className="text-sm font-bold text-gray-900 mb-4">Palette Graphique de la Carte</h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div>
+                      <label className="block text-xs font-medium text-gray-700 mb-1">Couleur de Fond</label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="color"
+                          value={cardCustom.colors.background}
+                          onChange={(e) => setCardCustom((p) => ({ ...p, colors: { ...p.colors, background: e.target.value } }))}
+                          className="w-8 h-8 rounded border border-gray-300 cursor-pointer p-0"
+                        />
+                        <input
+                          type="text"
+                          value={cardCustom.colors.background}
+                          onChange={(e) => setCardCustom((p) => ({ ...p, colors: { ...p.colors, background: e.target.value } }))}
+                          className="flex-1 px-2.5 py-1 text-xs border border-gray-300 rounded focus:outline-none focus:border-campus-blue font-mono"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-gray-700 mb-1">Couleur des Titres</label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="color"
+                          value={cardCustom.colors.title}
+                          onChange={(e) => setCardCustom((p) => ({ ...p, colors: { ...p.colors, title: e.target.value } }))}
+                          className="w-8 h-8 rounded border border-gray-300 cursor-pointer p-0"
+                        />
+                        <input
+                          type="text"
+                          value={cardCustom.colors.title}
+                          onChange={(e) => setCardCustom((p) => ({ ...p, colors: { ...p.colors, title: e.target.value } }))}
+                          className="flex-1 px-2.5 py-1 text-xs border border-gray-300 rounded focus:outline-none focus:border-campus-blue font-mono"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-gray-700 mb-1">Couleur d'Accentuation</label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="color"
+                          value={cardCustom.colors.accent}
+                          onChange={(e) => setCardCustom((p) => ({ ...p, colors: { ...p.colors, accent: e.target.value } }))}
+                          className="w-8 h-8 rounded border border-gray-300 cursor-pointer p-0"
+                        />
+                        <input
+                          type="text"
+                          value={cardCustom.colors.accent}
+                          onChange={(e) => setCardCustom((p) => ({ ...p, colors: { ...p.colors, accent: e.target.value } }))}
+                          className="flex-1 px-2.5 py-1 text-xs border border-gray-300 rounded focus:outline-none focus:border-campus-blue font-mono"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </Card>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* ─── TAB: Utilisateurs ──────────────────────────────────────── */}
         {activeTab === 'utilisateurs' && (
           <div className="space-y-6">
@@ -851,11 +1474,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = () => {
                   <thead className="bg-slate-100 font-bold text-slate-700 border-b">
                     <tr>
                       <th className="p-3">Module / Droit</th>
-                      <th className="p-3 text-center">👑 Administrateur</th>
-                      <th className="p-3 text-center">📁 Secrétaire</th>
-                      <th className="p-3 text-center">👨‍🏫 Enseignant</th>
-                      <th className="p-3 text-center">👮 Surveillant</th>
-                      <th className="p-3 text-center">💰 Comptable</th>
+                      <th className="p-3 text-center">Administrateur</th>
+                      <th className="p-3 text-center">Secrétaire</th>
+                      <th className="p-3 text-center">Enseignant</th>
+                      <th className="p-3 text-center">Surveillant</th>
+                      <th className="p-3 text-center">Comptable</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -894,7 +1517,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = () => {
             </Card>
 
             <div className="p-4 rounded-lg bg-blue-50 border border-blue-200 text-xs text-blue-800 flex items-start gap-2">
-              <span className="font-bold text-base">🛡</span>
+              <svg className="w-5 h-5 text-blue-600 shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" /></svg>
               <div>
                 <p className="font-bold">Sécurité d'application :</p>
                 <p className="mt-0.5">
@@ -941,7 +1564,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = () => {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <Card>
                 <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider mb-2">
-                  🚫 Modèle : Absence constatée
+                  Modèle : Absence constatée
                 </h3>
                 <textarea
                   className="w-full p-2.5 text-xs font-mono border border-slate-300 rounded-lg bg-slate-50 focus:outline-none focus:border-campus-blue"
@@ -953,7 +1576,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = () => {
 
               <Card>
                 <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider mb-2">
-                  ⏱ Modèle : Retard en cours
+                  Modèle : Retard en cours
                 </h3>
                 <textarea
                   className="w-full p-2.5 text-xs font-mono border border-slate-300 rounded-lg bg-slate-50 focus:outline-none focus:border-campus-blue"
@@ -965,7 +1588,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = () => {
 
               <Card>
                 <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider mb-2">
-                  💰 Modèle : Échéance scolarité
+                  Modèle : Échéance scolarité
                 </h3>
                 <textarea
                   className="w-full p-2.5 text-xs font-mono border border-slate-300 rounded-lg bg-slate-50 focus:outline-none focus:border-campus-blue"
@@ -977,7 +1600,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = () => {
 
               <Card>
                 <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider mb-2">
-                  📄 Modèle : Bulletin disponible
+                  Modèle : Bulletin disponible
                 </h3>
                 <textarea
                   className="w-full p-2.5 text-xs font-mono border border-slate-300 rounded-lg bg-slate-50 focus:outline-none focus:border-campus-blue"
@@ -1001,7 +1624,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = () => {
                     onClick={() => showToast('SMS de test simulé et consigné dans les logs locaux.', 'success')}
                     className="bg-emerald-600 hover:bg-emerald-700"
                   >
-                    🚀 Envoyer SMS Test
+                    Envoyer SMS Test
                   </Button>
                 </div>
               </div>
@@ -1123,7 +1746,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = () => {
                     {daysRemaining <= 30 && daysRemaining > 0 && (
                       <div className="mt-2 p-3 rounded-lg bg-amber-50 border border-amber-200">
                         <p className="text-sm text-amber-800">
-                          ⚠ Votre abonnement expire dans {daysRemaining} jour{daysRemaining > 1 ? 's' : ''}. Pensez à le renouveler.
+                          Votre abonnement expire dans {daysRemaining} jour{daysRemaining > 1 ? 's' : ''}. Pensez à le renouveler.
                         </p>
                       </div>
                     )}

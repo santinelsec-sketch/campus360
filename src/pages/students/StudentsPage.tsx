@@ -55,6 +55,7 @@ const EMPTY_FORM = {
   class_id: '',
   phone: '',
   address: '',
+  photo_path: '',
   guardian_full_name: '',
   guardian_phone: '',
   guardian_email: '',
@@ -99,17 +100,10 @@ export const StudentsPage: React.FC<StudentsPageProps> = () => {
     setLoading(true);
     try {
       // Load all students (including archived for filtering)
-      const allRows = (await window.campusAPI?.db?.all(
-        `SELECT s.*, c.name AS class_name
-         FROM students s
-         LEFT JOIN classes c ON c.id = s.class_id
-         ORDER BY s.last_name, s.first_name`
-      )) as StudentRecord[] ?? [];
+      const allRows = await window.campusAPI?.students?.list({ includeArchived: true }) as StudentRecord[] ?? [];
 
       // Load classes for select options
-      const classRows = (await window.campusAPI?.db?.all(
-        `SELECT id, name FROM classes ORDER BY name`
-      )) as ClassOption[] ?? [];
+      const classRows = await window.campusAPI?.classes?.options() as ClassOption[] ?? [];
 
       setStudents(allRows);
       setClasses(classRows);
@@ -191,6 +185,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = () => {
       class_id: student.class_id ?? '',
       phone: student.phone ?? '',
       address: student.address ?? '',
+      photo_path: student.photo_path ?? '',
       guardian_full_name: guardianData.guardian_full_name ?? '',
       guardian_phone: guardianData.guardian_phone ?? '',
       guardian_email: guardianData.guardian_email ?? '',
@@ -200,15 +195,33 @@ export const StudentsPage: React.FC<StudentsPageProps> = () => {
     setShowFormModal(true);
   };
 
+  const handlePhotoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const buffer = await file.arrayBuffer();
+      if (window.campusAPI?.student?.uploadPhoto) {
+        const res = await window.campusAPI.student.uploadPhoto({
+          buffer,
+          originalName: file.name,
+        });
+        if (res) {
+          updateField('photo_path', res);
+          showToast('Photo d\'élève téléversée avec succès.', 'success');
+        }
+      }
+    } catch (err) {
+      console.error('Error uploading student photo:', err);
+      showToast('Erreur lors du téléversement de la photo.', 'error');
+    }
+  };
+
   const openViewModal = async (student: StudentRecord) => {
     let enriched = { ...student };
     setStudentModalTab('profil');
     try {
       if (student.guardian_id) {
-        const guardian = (await window.campusAPI?.db?.get(
-          `SELECT * FROM guardians WHERE id = ?`,
-          student.guardian_id
-        )) as Record<string, string> | undefined;
+        const guardian = await window.campusAPI?.guardians?.get(student.guardian_id) as Record<string, string> | undefined;
         if (guardian) {
           enriched = {
             ...enriched,
@@ -221,37 +234,14 @@ export const StudentsPage: React.FC<StudentsPageProps> = () => {
         }
       }
 
-      // Fetch grades for this student
-      const grades = await window.campusAPI?.db?.all(
-        `SELECT g.*, sub.name as subject_name, sub.coefficient
-         FROM grades g
-         JOIN subjects sub ON sub.id = g.subject_id
-         WHERE g.student_id = ?
-         ORDER BY g.created_at DESC`,
-        student.id
-      ) as any[] || [];
-      setStudentGrades(grades);
-
-      // Fetch attendance for this student
-      const attendance = await window.campusAPI?.db?.all(
-        `SELECT a.*
-         FROM attendance a
-         WHERE a.student_id = ?
-         ORDER BY a.date DESC LIMIT 30`,
-        student.id
-      ) as any[] || [];
-      setStudentAttendance(attendance);
-
-      // Fetch payments for this student
-      const payments = await window.campusAPI?.db?.all(
-        `SELECT p.*, f.name as fee_type
-         FROM payments p
-         LEFT JOIN fees f ON f.id = p.fee_id
-         WHERE p.student_id = ?
-         ORDER BY p.date DESC`,
-        student.id
-      ) as any[] || [];
-      setStudentPayments(payments);
+      const dossier = await window.campusAPI?.students?.dossier(student.id) as {
+        grades: any[];
+        attendance: any[];
+        payments: any[];
+      } | undefined;
+      setStudentGrades(dossier?.grades ?? []);
+      setStudentAttendance(dossier?.attendance ?? []);
+      setStudentPayments(dossier?.payments ?? []);
     } catch (err) {
       console.error('Error fetching student dossier sub-data:', err);
     }
@@ -279,40 +269,29 @@ export const StudentsPage: React.FC<StudentsPageProps> = () => {
       if (form.guardian_full_name.trim()) {
         if (!guardianId) {
           // Create guardian
-          const guardianResult = await window.campusAPI?.db?.run(
-            `INSERT INTO guardians (id, full_name, phone, email, address, occupation, relationship, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
-            crypto.randomUUID(),
-            form.guardian_full_name.trim(),
-            form.guardian_phone.trim() || null,
-            form.guardian_email.trim() || null,
-            null,
-            form.guardian_occupation.trim() || null,
-            form.guardian_relationship.trim() || null,
-          );
-          // Get the created guardian's id
-          const guardianRow = (await window.campusAPI?.db?.get(
-            `SELECT id FROM guardians WHERE full_name = ? ORDER BY created_at DESC LIMIT 1`,
-            form.guardian_full_name.trim(),
-          )) as { id: string } | undefined;
-          guardianId = guardianRow?.id ?? null;
+          const guardian = await window.campusAPI?.guardians?.save({
+            full_name: form.guardian_full_name.trim(),
+            phone: form.guardian_phone.trim() || null,
+            email: form.guardian_email.trim() || null,
+            occupation: form.guardian_occupation.trim() || null,
+            relationship: form.guardian_relationship.trim() || null,
+          }) as { id: string } | undefined;
+          guardianId = guardian?.id ?? null;
         } else {
-          // Update existing guardian
-          await window.campusAPI?.db?.run(
-            `UPDATE guardians SET full_name = ?, phone = ?, email = ?, occupation = ?, relationship = ? WHERE id = ?`,
-            form.guardian_full_name.trim(),
-            form.guardian_phone.trim() || null,
-            form.guardian_email.trim() || null,
-            form.guardian_occupation.trim() || null,
-            form.guardian_relationship.trim() || null,
-            guardianId,
-          );
+          await window.campusAPI?.guardians?.save({
+            id: guardianId,
+            full_name: form.guardian_full_name.trim(),
+            phone: form.guardian_phone.trim() || null,
+            email: form.guardian_email.trim() || null,
+            occupation: form.guardian_occupation.trim() || null,
+            relationship: form.guardian_relationship.trim() || null,
+          });
         }
       }
 
       if (editingStudent) {
         // Update
-        await window.campusAPI?.student?.update({
+        await window.campusAPI?.students?.update({
           id: editingStudent.id,
           first_name: form.first_name.trim(),
           last_name: form.last_name.trim(),
@@ -322,11 +301,12 @@ export const StudentsPage: React.FC<StudentsPageProps> = () => {
           guardian_id: guardianId,
           phone: form.phone.trim() || null,
           address: form.address.trim() || null,
+          photo_path: form.photo_path || null,
         });
         showToast('Élève modifié avec succès.', 'success');
       } else {
         // Create
-        await window.campusAPI?.student?.create({
+        await window.campusAPI?.students?.create({
           first_name: form.first_name.trim(),
           last_name: form.last_name.trim(),
           date_of_birth: form.date_of_birth || null,
@@ -335,6 +315,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = () => {
           guardian_id: guardianId,
           phone: form.phone.trim() || null,
           address: form.address.trim() || null,
+          photo_path: form.photo_path || null,
         });
         showToast('Élève ajouté avec succès.', 'success');
       }
@@ -353,7 +334,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = () => {
   const handleArchive = async () => {
     if (!archivingStudent) return;
     try {
-      await window.campusAPI?.student?.archive(archivingStudent.id);
+      await window.campusAPI?.students?.archive(archivingStudent.id);
       showToast('Élève archivé avec succès.', 'success');
       setShowArchiveDialog(false);
       setArchivingStudent(null);
@@ -590,6 +571,39 @@ export const StudentsPage: React.FC<StudentsPageProps> = () => {
             placeholder="Adresse"
           />
 
+          <div>
+            <label className="block text-xs font-semibold text-gray-700 mb-1">Photo d'identité</label>
+            <div className="flex items-center gap-3">
+              {form.photo_path ? (
+                <div className="relative w-14 h-14 rounded-lg overflow-hidden border border-gray-300">
+                  <img
+                    src={form.photo_path.startsWith('data:') || form.photo_path.startsWith('file:') ? form.photo_path : `file://${form.photo_path}`}
+                    alt="Aperçu"
+                    className="w-full h-full object-cover"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => updateField('photo_path', '')}
+                    className="absolute top-0 right-0 bg-red-600 text-white rounded-bl p-0.5 text-[10px]"
+                    title="Supprimer la photo"
+                  >
+                    ✕
+                  </button>
+                </div>
+              ) : (
+                <div className="w-14 h-14 rounded-lg bg-gray-100 border border-dashed border-gray-300 flex items-center justify-center text-gray-400">
+                  <svg className="w-6 h-6 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 13a3 3 0 11-6 0 3 3 0 016 0z" /></svg>
+                </div>
+              )}
+              <input
+                type="file"
+                accept="image/*"
+                onChange={handlePhotoFileChange}
+                className="text-xs text-slate-600 file:mr-2 file:py-1 file:px-2.5 file:rounded-md file:border-0 file:text-xs file:font-semibold file:bg-campus-blue file:text-white hover:file:bg-slate-800 cursor-pointer"
+              />
+            </div>
+          </div>
+
           <hr className="border-gray-200" />
           <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide">Informations du tuteur</h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -667,10 +681,10 @@ export const StudentsPage: React.FC<StudentsPageProps> = () => {
             {/* Student Dossier Modal */}
             <div className="flex items-center gap-2 border-b border-slate-200 pb-2 text-xs font-semibold">
               {[
-                { id: 'profil', label: '👤 Profil & Tuteur' },
-                { id: 'notes', label: '📝 Notes' },
-                { id: 'absences', label: '🚫 Absences' },
-                { id: 'paiements', label: '💰 Paiements' },
+                { id: 'profil', label: 'Profil & Tuteur' },
+                { id: 'notes', label: 'Notes' },
+                { id: 'absences', label: 'Absences' },
+                { id: 'paiements', label: 'Paiements' },
               ].map(tab => (
                 <button
                   key={tab.id}
@@ -690,8 +704,16 @@ export const StudentsPage: React.FC<StudentsPageProps> = () => {
             {studentModalTab === 'profil' && (
               <div className="space-y-4">
                 <div className="flex items-start gap-5">
-                  <div className="w-20 h-20 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center text-3xl shrink-0">
-                    👤
+                  <div className="w-20 h-20 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center shrink-0 overflow-hidden">
+                    {viewingStudent.photo_path ? (
+                      <img
+                        src={viewingStudent.photo_path.startsWith('data:') || viewingStudent.photo_path.startsWith('file:') ? viewingStudent.photo_path : `file://${viewingStudent.photo_path}`}
+                        alt="Photo de l'élève"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <svg className="w-10 h-10 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" /></svg>
+                    )}
                   </div>
                   <div>
                     <h3 className="text-lg font-bold text-slate-800">

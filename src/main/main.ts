@@ -2,7 +2,7 @@ import dotenv from 'dotenv';
 import path from 'path';
 import fs from 'fs';
 
-// Load .env configuration ONLY in Main Process with fallback candidate locations
+// Charger l'environnement .env au tout début du Main process
 function loadEnvironment(): void {
   const possiblePaths = [
     path.join(process.cwd(), '.env'),
@@ -20,6 +20,7 @@ function loadEnvironment(): void {
   }
 }
 loadEnvironment();
+console.log(`[Main] Environment loaded - CAMPUS360_API_URL: ${process.env.CAMPUS360_API_URL || 'non défini'}`);
 
 import { app, BrowserWindow, ipcMain, dialog, shell } from 'electron';
 import { autoUpdater } from 'electron-updater';
@@ -27,11 +28,24 @@ import { initDatabase } from '../database/schema';
 import { getDatabase, closeDatabase } from '../database/connection';
 import { registerAllHandlers } from './ipc-handlers';
 import { registerLicenseHandlers } from './license-ipc';
+import { registerServerAuthHandlers } from './server-auth-ipc';
+import { registerServerLicenseHandlers } from './server-license-ipc';
+import { registerPaymentRequestHandlers } from './payment-requests-ipc';
+import { registerSupabaseAuthHandlers } from './supabase-auth-ipc';
 import licenseManager from './license-manager';
+import serverLicenseStore from './server-license-store';
 import backupManager from './backup-manager';
-import { isResendConfigured, verifyResendConfiguration } from './email-service';
 
 let mainWindow: BrowserWindow | null = null;
+
+function loadLicenseBlockedPage(reason: string): void {
+  if (!mainWindow) return;
+  const safeReason = reason.replace(/[&<>"']/g, (character) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[character] ?? character));
+  const html = `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>Campus360 - Accès bloqué</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f4f7fb;color:#172033;font-family:Segoe UI,Arial,sans-serif}.panel{max-width:560px;margin:24px;padding:36px;background:#fff;border:1px solid #dbe3ef;box-shadow:0 12px 35px #17203318}.mark{font-size:13px;letter-spacing:.12em;text-transform:uppercase;color:#2563eb;font-weight:700}h1{font-size:28px;margin:14px 0 10px}p{line-height:1.6;color:#526078}.reason{margin-top:22px;padding:12px 14px;background:#f8fafc;border-left:3px solid #2563eb;font-size:14px}</style></head><body><main class="panel"><div class="mark">Campus360</div><h1>Accès à l’application bloqué</h1><p>Une licence valide et vérifiée par le serveur est nécessaire pour accéder aux données de l’établissement.</p><div class="reason">${safeReason}</div><p>Reconnectez le poste à Internet puis relancez l’application, ou contactez le support Campus360.</p></main></body></html>`;
+  mainWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+}
 
 function setupAutoUpdater() {
   if (!app.isPackaged) {
@@ -64,21 +78,8 @@ function setupAutoUpdater() {
   });
 
   autoUpdater.on('update-downloaded', () => {
-    console.log('Mise à jour téléchargée, en attente de confirmation utilisateur...');
-    dialog.showMessageBox({
-      type: 'info',
-      title: 'Mise à jour disponible',
-      message: 'Une nouvelle version de Campus360 est disponible. Voulez-vous redémarrer maintenant pour l\'installer ?',
-      buttons: ['Redémarrer maintenant', 'Plus tard'],
-      defaultId: 0,
-      cancelId: 1,
-    }).then(({ response }) => {
-      if (response === 0) {
-        autoUpdater.quitAndInstall();
-      } else {
-        console.log('Mise à jour reportée — installation automatique au prochain arrêt.');
-      }
-    });
+    console.log('Mise à jour téléchargée, installation en cours...');
+    autoUpdater.quitAndInstall(true, true);
   });
 
   autoUpdater.setFeedURL({
@@ -108,12 +109,21 @@ function createWindow() {
     },
   });
 
-  // Vérifier la licence avant de charger l'interface
-  const licenseValid = licenseManager.isLicenseValid();
-  
-  if (!licenseValid) {
-    // Afficher une page d'activation si pas de licence valide
-    console.warn('Pas de licence valide - affichage de la page d\'activation');
+  // 1. Vérification de la manipulation d'horloge au démarrage
+  const hasClockAnomaly = serverLicenseStore.hasClockAnomaly() || licenseManager.isClockAnomaly();
+  if (hasClockAnomaly) {
+    loadLicenseBlockedPage("Anomalie détectée, veuillez vérifier la date et l'heure de votre ordinateur et vous reconnecter à internet");
+    return;
+  }
+
+  // 2. Vérification du cache local et du délai de grâce hors-ligne (3 jours maximum)
+  const cachedServerLicense = serverLicenseStore.load();
+  if (cachedServerLicense) {
+    const isOfflineUsable = serverLicenseStore.isUsableOffline();
+    if (!isOfflineUsable) {
+      loadLicenseBlockedPage("Accès bloqué : Le délai de grâce de 3 jours hors-ligne sans vérification serveur est dépassé ou la licence a expiré. Veuillez vous reconnecter à Internet.");
+      return;
+    }
   }
 
   // Dev or production
@@ -136,24 +146,13 @@ app.whenReady().then(() => {
   // Enregistrer les handlers IPC
   registerAllHandlers();
   registerLicenseHandlers();
+  registerServerAuthHandlers();
+  registerServerLicenseHandlers();
+  registerPaymentRequestHandlers();
+  registerSupabaseAuthHandlers();
   setupAutoUpdater();
   
   createWindow();
-
-  // Vérifier la configuration Resend au démarrage (sans bloquer le lancement)
-  if (isResendConfigured()) {
-    verifyResendConfiguration().then((res) => {
-      if (res.success) {
-        console.log('[EmailService] ✅ Configuration Resend prête.');
-      } else {
-        console.warn(`[EmailService] ⚠️ Vérification Resend : ${res.error}`);
-      }
-    }).catch(() => {
-      console.warn('[EmailService] ⚠️ Impossible de vérifier la configuration Resend.');
-    });
-  } else {
-    console.log('[EmailService] ℹ️ Resend non configuré (RESEND_API_KEY absente dans .env - mode dev/fallback actif).');
-  }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

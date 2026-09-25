@@ -222,16 +222,6 @@ export interface Subscription {
   created_at: string;
 }
 
-export interface EmailVerification {
-  id: string;
-  user_id: string;
-  code: string;
-  expires_at: string;
-  used: boolean;
-  attempts: number;
-  created_at: string;
-}
-
 export interface AuditLog {
   id: string;
   user_id: string;
@@ -292,9 +282,9 @@ export interface PackInfo {
 }
 
 export const PACKS: PackInfo[] = [
-  { id: '1_month', name: 'Pack 1 mois', price: 5000, duration: '1 mois', label: '/ mois' },
-  { id: '6_months', name: 'Pack 6 mois', price: 30000, duration: '6 mois', label: '/ 6 mois' },
-  { id: '12_months', name: 'Pack 12 mois', price: 60000, duration: '12 mois', label: '/ 12 mois', badge: 'Meilleur choix' },
+  { id: '1_month', name: 'Pack 1 mois', price: 2500, duration: '1 mois', label: '/ mois' },
+  { id: '6_months', name: 'Pack 6 mois', price: 15000, duration: '6 mois', label: '/ 6 mois' },
+  { id: '12_months', name: 'Pack 12 mois', price: 30000, duration: '12 mois', label: '/ 12 mois', badge: 'Meilleur choix' },
 ];
 
 export const COLLEGE_LEVELS = ['6e', '5e', '4e', '3e'];

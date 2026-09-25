@@ -11,9 +11,13 @@ release/
 .env.local
 
 # Database
+data/
 data/*.db
 data/*.db-journal
 data/*.db-wal
+
+# Dev Seed Data
+seed/
 
 # Logs
 *.log

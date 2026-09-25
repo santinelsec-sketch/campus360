@@ -8,11 +8,11 @@ import {
   SchoolUploadStep,
   DocumentPreviewStep,
   CreateAccountStep,
-  EmailVerificationStep,
   SubscriptionStep,
   PaymentActivationStep,
 } from '../components/onboarding';
 import { LoginPage } from '../pages/auth';
+import { ActivationPage } from '../pages/auth/ActivationPage';
 import type { OnboardingData, EstablishmentType, School, SubscriptionPack } from '../types';
 
 // ── Dev-mode guard ───────────────────────────────────────────────────────────
@@ -57,24 +57,52 @@ const PAGE_META: Record<string, { title: string; subtitle?: string }> = {
 };
 
 // ── App view types ──────────────────────────────────────────────────────────
-type AppView = 'onboarding' | 'login' | 'verify-email' | 'app';
+type AppView = 'onboarding' | 'login' | 'app' | 'activation';
+
+type TimeoutResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; reason: 'timeout' | 'error'; error?: any };
+
+function withTimeoutResult<T>(promise: Promise<T>, timeoutMs: number): Promise<TimeoutResult<T>> {
+  return new Promise<TimeoutResult<T>>((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve({ ok: false, reason: 'timeout' });
+      }
+    }, timeoutMs);
+
+    promise
+      .then((value) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve({ ok: true, value });
+        }
+      })
+      .catch((error) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve({ ok: false, reason: 'error', error });
+        }
+      });
+  });
+}
 
 const AppInner: React.FC = () => {
   const { showToast } = useToast();
 
   const [view, setView] = useState<AppView>('onboarding');
+  const [activationToken, setActivationToken] = useState<string | null>(null);
   const [onboardingStep, setOnboardingStep] = useState(0);
   const [currentPage, setCurrentPage] = useState('dashboard');
   const [isChecking, setIsChecking] = useState(true);
+  const [loginErrorMessage, setLoginErrorMessage] = useState<string | null>(null);
 
   // Authenticated user state
   const [currentUser, setCurrentUser] = useState<any>(null);
-
-  // For unverified user redirected to OTP verification
-  const [unverifiedUser, setUnverifiedUser] = useState<{ userId: string; email: string } | null>(null);
-
-  // Optional DEV OTP code helper
-  const [devOtpHelper, setDevOtpHelper] = useState<string | undefined>(undefined);
 
   const [onboardingData, setOnboardingData] = useState<OnboardingData>({
     establishmentType: null,
@@ -93,27 +121,144 @@ const AppInner: React.FC = () => {
   // ── On mount: check school existence and verify existing session ────────
   useEffect(() => {
     const checkAuthAndSchool = async () => {
-      if (isDev) {
-        // In dev browser mode without Electron, start onboarding
-        setIsChecking(false);
-        return;
-      }
-      try {
-        const school = await window.campusAPI!.school.get();
-        if (!school) {
-          // No school configured yet -> Go to onboarding
-          setView('onboarding');
+      // 1. Vérifier le lien d'activation
+      const path = window.location.pathname;
+      if (path.startsWith('/activate/')) {
+        const token = path.split('/')[2];
+        if (token) {
+          setActivationToken(token);
+          setView('activation');
           setIsChecking(false);
           return;
         }
+      }
 
-        // School exists -> check existing saved session
-        const storedToken = localStorage.getItem('campus360_session_token');
-        if (storedToken) {
+      if (isDev) {
+        // En mode navigateur sans Electron
+        setIsChecking(false);
+        return;
+      }
+
+      try {
+        // 2. Vérification automatique de session Supabase (timeout 5 secondes)
+        if (window.campusAPI?.supabaseAuth) {
           try {
-            const sessionUser = await window.campusAPI!.auth.verifySession(storedToken);
+            const sessionRes = await withTimeoutResult(
+              window.campusAPI.supabaseAuth.session(),
+              5000,
+            );
+
+            if (sessionRes.ok && sessionRes.value && sessionRes.value.user_id) {
+              const sessionData = sessionRes.value;
+
+              // Session Supabase existante -> vérifier si le profil est toujours actif
+              const profileRes = await withTimeoutResult(
+                window.campusAPI.supabaseAuth.profile(),
+                5000,
+              );
+
+              if (profileRes.ok && profileRes.value) {
+                const profile = profileRes.value;
+                if (profile.status === 'active') {
+                  // Compte actif -> aller directement à l'écran principal
+                  const restoredUser = {
+                    id: profile.user_id,
+                    email: profile.email || sessionData.email,
+                    full_name: (profile.email || sessionData.email || '').split('@')[0],
+                    role: 'admin',
+                    establishment: profile.establishment_id,
+                    account_status: profile.status,
+                  };
+
+                  // Synchroniser la session SQLite locale
+                  if (window.campusAPI?.auth) {
+                    try {
+                      const email = restoredUser.email;
+                      const localUser = await window.campusAPI.auth.localUser(email);
+                      const localUserId = localUser ? localUser.id : restoredUser.id;
+
+                      if (!localUser) {
+                        await window.campusAPI.auth.createLocalUser({
+                          id: localUserId,
+                          fullName: restoredUser.full_name,
+                          email,
+                          passwordHash: 'from_supabase_auth',
+                        });
+                      } else {
+                        await window.campusAPI.auth.verifyLocalUser(localUserId);
+                      }
+
+                      const localSession = await window.campusAPI.auth.createSession(localUserId);
+                      if (localSession?.token) {
+                        localStorage.setItem('campus360_session_token', localSession.token);
+                      }
+                    } catch (syncErr) {
+                      console.error('Erreur synchronisation SQLite locale:', syncErr);
+                    }
+                  }
+
+                  setCurrentUser(restoredUser);
+
+                  // Vérification licence
+                  try {
+                    const licenseRes = await window.campusAPI?.license?.check();
+                    if (licenseRes && !licenseRes.valid) {
+                      setCurrentPage('subscription');
+                    }
+                  } catch {
+                    setCurrentPage('subscription');
+                  }
+
+                  setView('app');
+                  setIsChecking(false);
+                  return;
+                } else {
+                  // Le compte n'est plus actif (ex: suspendu entre-temps)
+                  await window.campusAPI.supabaseAuth.logout().catch(() => {});
+                  const msg = profile.status === 'suspended'
+                    ? 'Votre compte est suspendu. Contactez le support Campus360.'
+                    : "Votre compte n'est pas encore activé. Contactez l'administrateur.";
+                  setLoginErrorMessage(msg);
+                  setView('login');
+                  setIsChecking(false);
+                  return;
+                }
+              } else if (!profileRes.ok && profileRes.reason === 'error') {
+                const err = profileRes.error;
+                const isSuspendedOrInactive =
+                  err?.code === 'ACCOUNT_INACTIVE' ||
+                  err?.message?.toLowerCase().includes('suspendu') ||
+                  err?.message?.toLowerCase().includes('inactif');
+
+                if (isSuspendedOrInactive) {
+                  await window.campusAPI.supabaseAuth.logout().catch(() => {});
+                  setLoginErrorMessage(err?.message || 'Votre compte est inactif ou suspendu.');
+                  setView('login');
+                  setIsChecking(false);
+                  return;
+                }
+              }
+            }
+          } catch (sessionErr) {
+            console.warn('Erreur vérification session Supabase au démarrage:', sessionErr);
+          }
+        }
+
+        // 3. Fallback : Vérifier session locale SQLite existante
+        const storedToken = localStorage.getItem('campus360_session_token');
+        if (storedToken && window.campusAPI?.auth) {
+          try {
+            const sessionUser = await window.campusAPI.auth.verifySession(storedToken);
             if (sessionUser && sessionUser.id) {
               setCurrentUser(sessionUser);
+              try {
+                const licenseRes = await window.campusAPI?.license?.check();
+                if (licenseRes && !licenseRes.valid) {
+                  setCurrentPage('subscription');
+                }
+              } catch {
+                setCurrentPage('subscription');
+              }
               setView('app');
               setIsChecking(false);
               return;
@@ -123,7 +268,15 @@ const AppInner: React.FC = () => {
           }
         }
 
-        // No active session -> require login
+        // 4. Vérifier si un établissement existe (onboarding)
+        const school = await window.campusAPI?.school?.get();
+        if (!school) {
+          setView('onboarding');
+          setIsChecking(false);
+          return;
+        }
+
+        // 5. Aucune session valide -> Afficher l'écran de connexion
         setView('login');
       } catch {
         setView('login');
@@ -138,7 +291,7 @@ const AppInner: React.FC = () => {
   const goNext = useCallback(() => setOnboardingStep((s) => Math.min(s + 1, 8)), []);
   const goBack = useCallback(() => setOnboardingStep((s) => Math.max(s - 1, 0)), []);
 
-  // ── Step 5: Create account via IPC ──────────────────────────────────────
+  // ── Step 5: Create account via IPC/Server ─────────────────────────────
   const handleCreateAccount = useCallback(async () => {
     if (isDev) {
       goNext();
@@ -146,45 +299,43 @@ const AppInner: React.FC = () => {
     }
     try {
       const { admin, school, establishmentType } = onboardingData;
-      const hashedPassword = await window.campusAPI!.auth.hashPassword(admin.password);
 
-      // Create school
-      await window.campusAPI!.school.create({
-        name: school.name,
-        type: establishmentType,
-        address: school.address,
-        phone: school.phone,
-        email: school.email ?? '',
-        academic_year: school.academic_year,
-        logo_path: logoPreview,
-        stamp_path: stampPreview,
+      // 1. Appeler l'API serveur via le processus Main
+      if (!window.campusAPI) {
+        throw new Error("Le service de communication avec le serveur n'est pas disponible.");
+      }
+      const data = await window.campusAPI.serverAuth.register({
+        schoolType: establishmentType ?? '',
+        schoolName: school.name ?? '',
+        contactName: admin.full_name,
+        email: admin.email,
+        password: admin.password,
       });
 
-      // Create admin user (role looked up by name — roles are seeded with UUID ids)
-      const userId = crypto.randomUUID();
-      const roleRow = (await window.campusAPI!.db.get(
-        `SELECT id FROM roles WHERE name = 'admin'`,
-      )) as { id: string } | undefined;
-      if (!roleRow) throw new Error('Rôle admin introuvable');
+      const serverUserId = data.userId;
 
-      await window.campusAPI!.db.run(
-        `INSERT INTO users (id, full_name, email, password_hash, role_id, is_email_verified, is_active, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 0, 1, datetime('now'), datetime('now'))`,
-        userId, admin.full_name, admin.email, hashedPassword, roleRow.id,
-      );
-      setAdminUserId(userId);
+      // 2. Ne supprime aucune donnée SQLite : créer en local
+      if (window.campusAPI) {
+        const hashedPassword = await window.campusAPI.auth.hashPassword(admin.password);
+        await window.campusAPI.school.create({
+          name: school.name,
+          type: establishmentType,
+          address: school.address,
+          phone: school.phone,
+          email: school.email ?? '',
+          academic_year: school.academic_year,
+          logo_path: logoPreview,
+          stamp_path: stampPreview,
+        });
 
-      // Create email verification & send OTP
-      const res = await window.campusAPI!.emailVerification.create(userId);
-      if (res?.devOtpCode) {
-        setDevOtpHelper(res.devOtpCode);
-      }
-      if (res?.emailSent) {
-        showToast('Un email contenant votre code de confirmation vous a été envoyé.', 'info');
-      } else if (res?.emailError) {
-        showToast(res.emailError, 'warning');
+        const userId = serverUserId || crypto.randomUUID();
+        await window.campusAPI.auth.createLocalUser({
+          id: userId, fullName: admin.full_name, email: admin.email, passwordHash: hashedPassword,
+        });
+        setAdminUserId(userId);
       }
 
+      showToast("Inscription réussie. Un email d'activation a été envoyé.", 'success');
       goNext();
     } catch (err: any) {
       console.error('Account creation failed:', err);
@@ -193,11 +344,6 @@ const AppInner: React.FC = () => {
   }, [onboardingData, logoPreview, stampPreview, goNext, showToast]);
 
   // ── Step 6: Email verified → continue ───────────────────────────────────
-  const handleEmailVerifiedInOnboarding = useCallback(() => {
-    showToast('Adresse email confirmée !', 'success');
-    goNext();
-  }, [goNext, showToast]);
-
   // ── Step 8: Payment success → switch to app ─────────────────────────────
   const handlePaymentSuccess = useCallback(async () => {
     if (isDev) {
@@ -205,11 +351,11 @@ const AppInner: React.FC = () => {
       return;
     }
     try {
-      if (adminUserId) {
-        const session = await window.campusAPI!.auth.createSession(adminUserId);
+      if (adminUserId && window.campusAPI) {
+        const session = await window.campusAPI.auth.createSession(adminUserId);
         if (session?.token) {
           localStorage.setItem('campus360_session_token', session.token);
-          const user = await window.campusAPI!.auth.verifySession(session.token);
+          const user = await window.campusAPI.auth.verifySession(session.token);
           if (user) {
             setCurrentUser(user);
           }
@@ -222,48 +368,58 @@ const AppInner: React.FC = () => {
   }, [adminUserId]);
 
   // ── Login Handlers ──────────────────────────────────────────────────────
-  const handleLoginSuccess = useCallback((data: { user: any; token: string }) => {
-    if (data?.token) {
-      localStorage.setItem('campus360_session_token', data.token);
+  const handleLoginSuccess = useCallback(async (data: { user: any; token: string }) => {
+    setLoginErrorMessage(null);
+    let finalToken = data?.token;
+    
+    // Prépare proprement la session SQLite locale après authentification serveur
+    if (window.campusAPI && data.user) {
+      try {
+        const email = data.user.email;
+        const localUser = await window.campusAPI.auth.localUser(email);
+        let localUserId = localUser ? localUser.id : data.user.id;
+        
+        if (!localUser) {
+           await window.campusAPI.auth.createLocalUser({
+             id: localUserId, fullName: data.user.full_name, email, passwordHash: 'from_server_auth',
+           });
+        } else {
+           await window.campusAPI.auth.verifyLocalUser(localUserId);
+        }
+        
+        const localSession = await window.campusAPI.auth.createSession(localUserId);
+        if (localSession?.token) {
+          finalToken = localSession.token;
+        }
+      } catch (err) {
+        console.error('Erreur préparation session locale SQLite:', err);
+      }
+    }
+
+    if (finalToken) {
+      localStorage.setItem('campus360_session_token', finalToken);
     }
     setCurrentUser(data.user);
+
+    try {
+      const licenseRes = await window.campusAPI?.license?.check();
+      if (licenseRes && !licenseRes.valid) {
+        setCurrentPage('subscription');
+        showToast('Aucune licence active détectée. Veuillez activer ou souscrire un abonnement.', 'warning');
+      }
+    } catch {
+      setCurrentPage('subscription');
+    }
+
     setView('app');
     showToast(`Bienvenue ${data.user.full_name || ''} !`, 'success');
   }, [showToast]);
 
   const handleUnverifiedEmailFromLogin = useCallback((data: { userId: string; email: string }) => {
-    setUnverifiedUser(data);
-    setView('verify-email');
-    if (window.campusAPI?.emailVerification) {
-      window.campusAPI.emailVerification.create(data.userId)
-        .then((res) => {
-          if (res?.devOtpCode) setDevOtpHelper(res.devOtpCode);
-        })
-        .catch(() => {});
-    }
-    showToast('Veuillez saisir le code de confirmation envoyé à votre adresse email.', 'info');
-  }, [showToast]);
-
-  const handleStandaloneEmailVerified = useCallback(async () => {
-    showToast('Adresse email confirmée avec succès !', 'success');
-    if (unverifiedUser?.userId && window.campusAPI?.auth) {
-      try {
-        const session = await window.campusAPI.auth.createSession(unverifiedUser.userId);
-        if (session?.token) {
-          localStorage.setItem('campus360_session_token', session.token);
-          const user = await window.campusAPI.auth.verifySession(session.token);
-          if (user) {
-            setCurrentUser(user);
-            setView('app');
-            return;
-          }
-        }
-      } catch {
-        // fallback to login
-      }
-    }
+    void data;
+    showToast('Consultez l’email envoyé par Campus360 pour confirmer votre adresse, puis reconnectez-vous.', 'info');
     setView('login');
-  }, [unverifiedUser, showToast]);
+  }, [showToast]);
 
   // ── Logout Handler ──────────────────────────────────────────────────────
   const handleLogout = useCallback(async () => {
@@ -275,8 +431,16 @@ const AppInner: React.FC = () => {
         // ignore
       }
     }
+    if (window.campusAPI?.supabaseAuth) {
+      try {
+        await window.campusAPI.supabaseAuth.logout();
+      } catch {
+        // ignore
+      }
+    }
     localStorage.removeItem('campus360_session_token');
     setCurrentUser(null);
+    setLoginErrorMessage(null);
     setView('login');
     showToast('Vous avez été déconnecté.', 'info');
   }, [showToast]);
@@ -299,6 +463,7 @@ const AppInner: React.FC = () => {
       <LoginPage
         onLoginSuccess={handleLoginSuccess}
         onUnverifiedEmail={handleUnverifiedEmailFromLogin}
+        initialError={loginErrorMessage}
         onStartOnboarding={() => {
           setOnboardingStep(0);
           setView('onboarding');
@@ -307,17 +472,9 @@ const AppInner: React.FC = () => {
     );
   }
 
-  // ── Standalone Email Verification view ──────────────────────────────────
-  if (view === 'verify-email' && unverifiedUser) {
-    return (
-      <EmailVerificationStep
-        email={unverifiedUser.email}
-        userId={unverifiedUser.userId}
-        initialDevOtp={devOtpHelper}
-        onVerified={handleStandaloneEmailVerified}
-        onBack={() => setView('login')}
-      />
-    );
+  // ── Activation view ───────────────────────────────────────────────────────
+  if (view === 'activation' && activationToken) {
+    return <ActivationPage token={activationToken} />;
   }
 
   // ── Onboarding view ─────────────────────────────────────────────────────
@@ -390,13 +547,13 @@ const AppInner: React.FC = () => {
 
       case 6:
         return (
-          <EmailVerificationStep
-            email={onboardingData.admin.email}
-            userId={adminUserId}
-            initialDevOtp={devOtpHelper}
-            onVerified={handleEmailVerifiedInOnboarding}
-            onBack={goBack}
-          />
+          <div className="flex min-h-screen items-center justify-center bg-gray-50 p-6">
+            <div className="w-full max-w-md rounded-xl bg-white p-8 text-center shadow-sm">
+              <h2 className="text-xl font-semibold">Confirmez votre adresse email</h2>
+              <p className="mt-3 text-gray-500">Un lien de confirmation a été envoyé par le serveur Campus360 à {onboardingData.admin.email}. Ouvrez ce lien pour activer votre compte.</p>
+              <button className="mt-6 w-full rounded-lg bg-campus-blue px-4 py-3 font-semibold text-white" onClick={() => setView('login')}>Retour à la connexion</button>
+            </div>
+          </div>
         );
 
       case 7:

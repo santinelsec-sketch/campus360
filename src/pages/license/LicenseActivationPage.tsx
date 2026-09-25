@@ -67,7 +67,7 @@ export const LicenseActivationPage: React.FC<{ onActivated?: () => void }> = ({ 
       const result = await (window as any).campusAPI.license.activate(licenseFile);
 
       if (result.success) {
-        setSuccess('✅ Licence activée avec succès!');
+        setSuccess('Licence activée avec succès!');
         setLicenseJson('');
         setLicenseInfo(null);
 
@@ -225,7 +225,7 @@ export const LicenseActivationPage: React.FC<{ onActivated?: () => void }> = ({ 
 
           {/* Info supplémentaire */}
           <p className="mt-6 text-xs text-gray-500 text-center">
-            💡 Vous recevrez votre fichier de licence par email après le paiement de votre abonnement.
+            Vous recevrez votre fichier de licence par email après le paiement de votre abonnement.
           </p>
         </div>
       </Card>

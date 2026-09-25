@@ -5,7 +5,7 @@ import {
   Modal,
   useToast,
 } from '../../components/ui';
-import { generateBulletinPdf, generateBatchBulletinsPdf, type BulletinModel, type BulletinData } from '../../services/pdf-generator';
+import { generateBulletinPdf, generateBatchBulletinsPdf, type BulletinModel, type BulletinData, type TchadBulletinCustomization } from '../../services/pdf-generator';
 
 interface BulletinsPageProps {
   onNavigate?: (page: string) => void;
@@ -43,6 +43,12 @@ interface BulletinGrade {
   appreciation: string | null;
   class_avg: number;
   rank: number;
+  dev_value?: number;
+  comp_value?: number;
+}
+
+interface DocumentCustomization {
+  bulletin?: TchadBulletinCustomization;
 }
 
 interface GeneratedBulletin {
@@ -70,6 +76,7 @@ export const BulletinsPage: React.FC<BulletinsPageProps> = () => {
   const [selectedStudent, setSelectedStudent] = useState('');
   const [selectedPeriod, setSelectedPeriod] = useState('');
   const [selectedModel, setSelectedModel] = useState<BulletinModel>('officiel');
+  const [customization, setCustomization] = useState<DocumentCustomization | null>(null);
 
   const [showPreview, setShowPreview] = useState(false);
   const [bulletin, setBulletin] = useState<GeneratedBulletin | null>(null);
@@ -79,25 +86,20 @@ export const BulletinsPage: React.FC<BulletinsPageProps> = () => {
   const logoUrl = useRef<string | null>(null);
   const stampUrl = useRef<string | null>(null);
 
+  // Caches pour le bloc « Travail Annuel » du modèle Tchad
+  const annualCache = useRef<Map<string, number>>(new Map());
+  const annualRankingCache = useRef<Map<string, { rank: number; annual: number }>>(new Map());
+
   useEffect(() => {
     (async () => {
       try {
-        const [classRows, periodRows, schoolRow, yearRow] = await Promise.all([
-          window.campusAPI?.db?.all(
-            `SELECT id, name FROM classes ORDER BY name`
-          ) as Promise<ClassOption[]> | undefined,
-          window.campusAPI?.db?.all(
-            `SELECT gp.id, gp.name
-             FROM grade_periods gp
-             JOIN academic_years ay ON ay.id = gp.academic_year_id
-             WHERE ay.is_current = 1
-             ORDER BY gp.order_num`
-          ) as Promise<PeriodOption[]> | undefined,
-          window.campusAPI?.db?.get(`SELECT * FROM schools LIMIT 1`) as Promise<SchoolInfo> | undefined,
-          window.campusAPI?.db?.get(
-            `SELECT year FROM academic_years WHERE is_current = 1 LIMIT 1`
-          ) as Promise<{ year: string }> | undefined,
-        ]);
+        const bootstrap = await window.campusAPI?.bulletins?.bootstrap() as {
+          classes: ClassOption[]; periods: PeriodOption[]; school: SchoolInfo; year: { year: string };
+        } | undefined;
+        const classRows = bootstrap?.classes ?? [];
+        const periodRows = bootstrap?.periods ?? [];
+        const schoolRow = bootstrap?.school;
+        const yearRow = bootstrap?.year;
 
         setClasses(classRows ?? []);
         const pList = periodRows && periodRows.length > 0 ? periodRows : [
@@ -110,6 +112,11 @@ export const BulletinsPage: React.FC<BulletinsPageProps> = () => {
 
         if (schoolRow) setSchool(schoolRow);
         if (yearRow?.year) setAcademicYear(yearRow.year);
+
+        try {
+          const cust = await window.campusAPI?.settings?.documentCustomization?.get() as DocumentCustomization | undefined;
+          if (cust) setCustomization(cust);
+        } catch { /* personnalisations absentes : valeurs par défaut */ }
 
         if (schoolRow?.logo_path) {
           try {
@@ -137,13 +144,7 @@ export const BulletinsPage: React.FC<BulletinsPageProps> = () => {
     }
     (async () => {
       try {
-        const rows = (await window.campusAPI?.db?.all(
-          `SELECT id, last_name || ' ' || first_name AS label, matricule
-           FROM students
-           WHERE class_id = ? AND status = 'active'
-           ORDER BY last_name, first_name`,
-          [selectedClass]
-        )) as StudentOption[] ?? [];
+        const rows = await window.campusAPI?.bulletins?.studentsByClass(selectedClass) as StudentOption[] ?? [];
         setStudents(rows);
         if (rows.length > 0) setSelectedStudent(rows[0].id);
       } catch (err) {
@@ -153,66 +154,55 @@ export const BulletinsPage: React.FC<BulletinsPageProps> = () => {
   }, [selectedClass]);
 
   const computeStudentBulletin = async (studentId: string, classId: string, periodId: string): Promise<GeneratedBulletin | null> => {
-    const student = (await window.campusAPI?.db?.get(
-      `SELECT last_name || ' ' || first_name AS name, matricule
-       FROM students WHERE id = ?`,
-      studentId
-    )) as { name: string; matricule: string } | null;
+    const student = await window.campusAPI?.bulletins?.student(studentId) as { name: string; matricule: string } | null;
 
     if (!student) return null;
 
     const classInfo = classes.find((c) => c.id === classId);
     const periodInfo = periods.find((p) => p.id === periodId);
 
-    const gradeRows = (await window.campusAPI?.db?.all(
-      `SELECT g.value, g.coefficient, g.observation,
-       s.name AS subject_name
-       FROM grades g
-       JOIN subjects s ON s.id = g.subject_id
-       WHERE g.student_id = ?
-       ORDER BY s.name`,
-      studentId
-    )) as Array<{ value: number; coefficient: number; observation: string | null; subject_name: string }> ?? [];
+    const gradeRows = await window.campusAPI?.bulletins?.grades(studentId, periodId) as Array<{ value: number; coefficient: number; observation: string | null; evaluation_type?: string; subject_name: string }> ?? [];
+
+    // Agrégation par matière : moyenne des devoirs / de la composition
+    type Acc = { coeff: number; sum: number; devSum: number; devN: number; compSum: number; compN: number; observation: string | null };
+    const bySubject = new Map<string, Acc>();
+    for (const row of gradeRows) {
+      const coeff = row.coefficient || 1;
+      const acc = bySubject.get(row.subject_name) ?? { coeff, sum: 0, devSum: 0, devN: 0, compSum: 0, compN: 0, observation: row.observation };
+      acc.sum += row.value * coeff;
+      acc.coeff = coeff;
+      if ((row.evaluation_type || 'devoir') === 'composition') { acc.compSum += row.value; acc.compN += 1; }
+      else { acc.devSum += row.value; acc.devN += 1; }
+      bySubject.set(row.subject_name, acc);
+    }
 
     const gradesWithStats: BulletinGrade[] = [];
     let totalWeightedSum = 0;
     let totalCoeff = 0;
 
-    for (const row of gradeRows) {
-      const classAvgRow = (await window.campusAPI?.db?.get(
-        `SELECT AVG(g.value) AS avg FROM grades g
-         JOIN subjects s ON s.id = g.subject_id
-         WHERE s.name = ? AND s.class_id = ?`,
-        row.subject_name,
-        classId
-      )) as { avg: number } | null;
+    for (const [subjectName, acc] of bySubject.entries()) {
+      const classAvgRow = await window.campusAPI?.bulletins?.subjectAverage(subjectName, classId, periodId) as { avg: number } | null;
 
-      const classAvg = classAvgRow?.avg ?? row.value;
+      const classAvg = classAvgRow?.avg ?? (acc.sum / acc.coeff);
+      const value = Math.round((acc.sum / acc.coeff) * 100) / 100;
       gradesWithStats.push({
-        subject_name: row.subject_name,
-        coefficient: row.coefficient || 1,
-        value: row.value,
-        appreciation: row.observation || (row.value >= 14 ? 'Très Bien' : row.value >= 10 ? 'Satisfaisant' : 'Insuffisant'),
+        subject_name: subjectName,
+        coefficient: acc.coeff || 1,
+        value,
+        appreciation: acc.observation || (value >= 14 ? 'Très Bien' : value >= 10 ? 'Satisfaisant' : 'Insuffisant'),
         class_avg: Math.round(classAvg * 100) / 100,
         rank: 1,
+        dev_value: acc.devN > 0 ? Math.round((acc.devSum / acc.devN) * 100) / 100 : undefined,
+        comp_value: acc.compN > 0 ? Math.round((acc.compSum / acc.compN) * 100) / 100 : undefined,
       });
 
-      totalWeightedSum += row.value * (row.coefficient || 1);
-      totalCoeff += (row.coefficient || 1);
+      totalWeightedSum += value * (acc.coeff || 1);
+      totalCoeff += (acc.coeff || 1);
     }
 
     const generalAvg = totalCoeff > 0 ? Math.round((totalWeightedSum / totalCoeff) * 100) / 100 : 0;
 
-    const allStudentAvgs = (await window.campusAPI?.db?.all(
-      `SELECT g.student_id,
-       ROUND(SUM(g.value * COALESCE(g.coefficient, 1)) / SUM(COALESCE(g.coefficient, 1)), 2) AS avg
-       FROM grades g
-       JOIN students s ON s.id = g.student_id
-       WHERE s.class_id = ? AND s.status = 'active'
-       GROUP BY g.student_id
-       ORDER BY avg DESC`,
-      classId
-    )) as Array<{ student_id: string; avg: number }> ?? [];
+    const allStudentAvgs = await window.campusAPI?.bulletins?.ranking(classId, periodId) as Array<{ student_id: string; avg: number }> ?? [];
 
     const classGeneralAvg = allStudentAvgs.length > 0
       ? Math.round((allStudentAvgs.reduce((s, a) => s + (a.avg || 0), 0) / allStudentAvgs.length) * 100) / 100
@@ -233,6 +223,58 @@ export const BulletinsPage: React.FC<BulletinsPageProps> = () => {
     };
   };
 
+  /** Moyenne pondérée de l'élève pour une période donnée (hors période courante). */
+  const computeStudentPeriodAverage = async (studentId: string, periodId: string): Promise<number | undefined> => {
+    const rows = await window.campusAPI?.bulletins?.grades(studentId, periodId) as Array<{ value: number; coefficient: number }> ?? [];
+    if (rows.length === 0) return undefined;
+    let sum = 0;
+    let coeff = 0;
+    for (const r of rows) {
+      sum += r.value * (r.coefficient || 1);
+      coeff += (r.coefficient || 1);
+    }
+    return coeff > 0 ? Math.round((sum / coeff) * 100) / 100 : undefined;
+  };
+
+  /** Rang annuel : moyenne des moyennes de chaque période, classe entière. */
+  const computeAnnualRanking = async (classId: string, studentId: string): Promise<{ rank: number; annual: number } | null> => {
+    if (periods.length === 0) return null;
+    const totals = new Map<string, { sum: number; n: number }>();
+    for (const p of periods) {
+      const rows = await window.campusAPI?.bulletins?.ranking(classId, p.id) as Array<{ student_id: string; avg: number }> ?? [];
+      for (const r of rows) {
+        const t = totals.get(r.student_id) ?? { sum: 0, n: 0 };
+        if (r.avg !== null && r.avg !== undefined) {
+          t.sum += r.avg;
+          t.n += 1;
+        }
+        totals.set(r.student_id, t);
+      }
+    }
+    const ranked = [...totals.entries()]
+      .map(([id, t]) => ({ id, avg: t.n > 0 ? t.sum / t.n : 0 }))
+      .sort((a, b) => b.avg - a.avg);
+    const me = ranked.find((r) => r.id === studentId);
+    if (!me) return null;
+    return {
+      rank: ranked.findIndex((r) => r.id === studentId) + 1,
+      annual: Math.round(me.avg * 100) / 100,
+    };
+  };
+
+  /** Pré-calcule les moyennes des autres trimestres + le rang annuel (modèle Tchad). */
+  const preloadAnnualData = async (studentId: string, studentMatricule: string, classId: string): Promise<void> => {
+    for (const p of periods) {
+      if (p.id === selectedPeriod) continue;
+      const avg = await computeStudentPeriodAverage(studentId, p.id);
+      if (avg !== undefined) annualCache.current.set(`${studentMatricule}:${p.id}`, avg);
+    }
+    if (!annualRankingCache.current.has(studentMatricule)) {
+      const annualInfo = await computeAnnualRanking(classId, studentId);
+      if (annualInfo) annualRankingCache.current.set(studentMatricule, annualInfo);
+    }
+  };
+
   const handleGenerate = async () => {
     if (!selectedClass || !selectedStudent || !selectedPeriod) {
       showToast('Veuillez remplir tous les filtres.', 'error');
@@ -243,6 +285,10 @@ export const BulletinsPage: React.FC<BulletinsPageProps> = () => {
     try {
       const bulletinData = await computeStudentBulletin(selectedStudent, selectedClass, selectedPeriod);
       if (bulletinData) {
+        if (selectedModel === 'tchad') {
+          const matricule = bulletinData.student.matricule;
+          await preloadAnnualData(selectedStudent, matricule, selectedClass);
+        }
         setBulletin(bulletinData);
         setShowPreview(true);
       } else {
@@ -257,6 +303,35 @@ export const BulletinsPage: React.FC<BulletinsPageProps> = () => {
   };
 
   const toBulletinPdfData = (b: GeneratedBulletin): BulletinData => {
+    // Données « Travail Annuel » et distinctions (modèle Tchad)
+    const otherPeriods = periods.filter((p) => p.id !== selectedPeriod);
+    const annual: BulletinData['annual'] = {};
+    const t1 = otherPeriods[0] ? annualCache.current.get(`${b.student.matricule}:${otherPeriods[0].id}`) : undefined;
+    const t2 = otherPeriods[1] ? annualCache.current.get(`${b.student.matricule}:${otherPeriods[1].id}`) : undefined;
+    if (t1 !== undefined) annual.t1 = t1;
+    if (t2 !== undefined) annual.t2 = t2;
+
+    const annualInfo = annualRankingCache.current.get(b.student.matricule);
+    if (annualInfo) {
+      annual.annual = annualInfo.annual;
+      annual.annualRank = annualInfo.rank;
+      annual.decision = annualInfo.annual >= 10 ? 'Promu(e) en classe supp.' : 'Redouble';
+    } else {
+      annual.annual = b.general_avg;
+      annual.decision = b.general_avg >= 10 ? 'Promu(e) en classe supp.' : 'Redouble';
+    }
+
+    const annualAvg = annual.annual ?? b.general_avg;
+    const distinctions: BulletinData['distinctions'] = {
+      honneur: annualAvg >= 16,
+      felicitation: annualAvg >= 14 && annualAvg < 16,
+      encouragement: annualAvg >= 12 && annualAvg < 14,
+      blame: annualAvg < 8,
+    };
+
+    const today = new Date();
+    const issueDate = `${String(today.getDate()).padStart(2, '0')}-${String(today.getMonth() + 1).padStart(2, '0')}-${today.getFullYear()}`;
+
     return {
       school: {
         name: school?.name || 'Établissement Campus360',
@@ -282,11 +357,17 @@ export const BulletinsPage: React.FC<BulletinsPageProps> = () => {
         classAvg: g.class_avg,
         observation: g.appreciation || '',
         teacherName: '',
+        devValue: g.dev_value,
+        compValue: g.comp_value,
       })),
       classAverage: b.class_avg,
       rank: b.rank,
       totalStudents: b.total_students,
       model: selectedModel,
+      issueDate,
+      annual,
+      distinctions,
+      customization: customization?.bulletin,
     };
   };
 
@@ -362,7 +443,7 @@ export const BulletinsPage: React.FC<BulletinsPageProps> = () => {
           disabled={generatingBatch || !selectedClass || students.length === 0}
           className="bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
         >
-          {generatingBatch ? 'Génération du lot...' : `📦 Tirage groupé classe (${students.length} élèves)`}
+          {generatingBatch ? 'Génération du lot...' : `Tirage groupé classe (${students.length} élèves)`}
         </Button>
       </div>
 
@@ -371,12 +452,17 @@ export const BulletinsPage: React.FC<BulletinsPageProps> = () => {
         <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
           Modèle de mise en page :
         </h3>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
           {[
             {
               id: 'officiel' as BulletinModel,
               title: 'Modèle Officiel (Classique)',
               desc: 'En-tête national, sceau de la république, grille académique stricte et double signature.',
+            },
+            {
+              id: 'tchad' as BulletinModel,
+              title: 'Modèle Tchad (Officiel)',
+              desc: 'Bulletin national tchadien : en-têtes officiels personnalisables, Moy. Dev./Comp., moyennes littéraire & scientifique, distinctions et travail annuel.',
             },
             {
               id: 'moderne' as BulletinModel,
@@ -471,7 +557,7 @@ export const BulletinsPage: React.FC<BulletinsPageProps> = () => {
               Imprimer directement
             </Button>
             <Button onClick={handleExportPdf}>
-              📄 Télécharger le PDF ({selectedModel})
+              Télécharger le PDF ({selectedModel})
             </Button>
           </div>
         }

@@ -12,4 +12,4 @@ export { PricingCard } from './PricingCard';
 export { DocumentPreview } from './DocumentPreview';
 export { Dialog } from './Dialog';
 export { SearchInput } from './SearchInput';
-export { LoadingSpinner, EmailVerificationSpinner } from './LoadingSpinner';
+export { LoadingSpinner } from './LoadingSpinner';

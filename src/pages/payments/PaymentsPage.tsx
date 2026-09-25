@@ -267,7 +267,7 @@ export const PaymentsPage: React.FC<PaymentsPageProps> = () => {
     async (record: PaymentRecord) => {
       if (!window.confirm('Supprimer cet enregistrement de paiement ?')) return;
       try {
-        await window.campusAPI?.db?.run('DELETE FROM payments WHERE id = ?', record.id);
+        await window.campusAPI?.payment?.delete(record.id);
         showToast('Paiement supprimé', 'success');
         fetchData();
       } catch {
@@ -393,7 +393,7 @@ export const PaymentsPage: React.FC<PaymentsPageProps> = () => {
               className="text-emerald-700 hover:text-emerald-900 bg-emerald-50 hover:bg-emerald-100 px-2 py-1 rounded text-xs font-bold transition-colors cursor-pointer"
               title="Télécharger le reçu officiel avec QR Code"
             >
-              📄 {generatingReceiptId === r.id ? '...' : 'Reçu PDF'}
+              {generatingReceiptId === r.id ? '...' : 'Reçu PDF'}
             </button>
             <button
               onClick={(e) => {
@@ -469,8 +469,11 @@ export const PaymentsPage: React.FC<PaymentsPageProps> = () => {
               <p className="text-2xl font-extrabold text-green-700 mt-1">{formatCurrency(stats.paid)}</p>
               <p className="text-xs text-gray-400 mt-1">{stats.paidCount} versements soldés</p>
             </div>
-            <div className="w-10 h-10 rounded-full bg-green-100 flex items-center justify-center text-lg">
-              💰
+            <div className="w-10 h-10 rounded-full bg-green-100 text-green-700 flex items-center justify-center">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <rect x="2" y="5" width="20" height="14" rx="2" />
+                <line x1="2" y1="10" x2="22" y2="10" />
+              </svg>
             </div>
           </div>
         </Card>
@@ -482,8 +485,11 @@ export const PaymentsPage: React.FC<PaymentsPageProps> = () => {
               <p className="text-2xl font-extrabold text-amber-700 mt-1">{formatCurrency(stats.remaining)}</p>
               <p className="text-xs text-gray-400 mt-1">{stats.partialCount} paiements partiels</p>
             </div>
-            <div className="w-10 h-10 rounded-full bg-amber-100 flex items-center justify-center text-lg">
-              ⏱
+            <div className="w-10 h-10 rounded-full bg-amber-100 text-amber-700 flex items-center justify-center">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <circle cx="12" cy="12" r="10" />
+                <polyline points="12 6 12 12 16 14" />
+              </svg>
             </div>
           </div>
         </Card>
@@ -495,8 +501,12 @@ export const PaymentsPage: React.FC<PaymentsPageProps> = () => {
               <p className="text-2xl font-extrabold text-red-700 mt-1">{formatCurrency(Math.max(0, stats.total - stats.paid))}</p>
               <p className="text-xs text-gray-400 mt-1">{stats.unpaidCount} factures en attente</p>
             </div>
-            <div className="w-10 h-10 rounded-full bg-red-100 flex items-center justify-center text-lg">
-              ⚠️
+            <div className="w-10 h-10 rounded-full bg-red-100 text-red-700 flex items-center justify-center">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
+                <line x1="12" y1="9" x2="12" y2="13" />
+                <line x1="12" y1="17" x2="12.01" y2="17" />
+              </svg>
             </div>
           </div>
         </Card>

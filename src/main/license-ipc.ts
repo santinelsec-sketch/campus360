@@ -1,5 +1,6 @@
 import { ipcMain } from 'electron';
 import licenseManager from './license-manager';
+import serverLicenseStore from './server-license-store';
 import backupManager from './backup-manager';
 
 /**
@@ -14,6 +15,14 @@ export function registerLicenseHandlers() {
    */
   ipcMain.handle('license:check', () => {
     try {
+      if (serverLicenseStore.hasClockAnomaly() || licenseManager.isClockAnomaly()) {
+        return {
+          success: false,
+          valid: false,
+          code: 'CLOCK_ANOMALY',
+          error: "Anomalie détectée, veuillez vérifier la date et l'heure de votre ordinateur et vous reconnecter à internet",
+        };
+      }
       const isValid = licenseManager.isLicenseValid();
       return { success: true, valid: isValid };
     } catch (error) {
@@ -26,8 +35,23 @@ export function registerLicenseHandlers() {
    */
   ipcMain.handle('license:info', () => {
     try {
+      if (serverLicenseStore.hasClockAnomaly() || licenseManager.isClockAnomaly()) {
+        return {
+          success: false,
+          valid: false,
+          error: "Anomalie détectée, veuillez vérifier la date et l'heure de votre ordinateur et vous reconnecter à internet",
+          code: 'CLOCK_ANOMALY',
+          license: null,
+        };
+      }
       const info = licenseManager.getLicenseInfo();
-      return { success: true, license: info };
+      const daysInfo = serverLicenseStore.getDaysRemaining();
+      return {
+        success: true,
+        license: info ? { ...info, daysRemaining: daysInfo.days } : null,
+        daysRemaining: daysInfo.days,
+        valid: daysInfo.valid,
+      };
     } catch (error) {
       return { success: false, error: (error as Error).message };
     }

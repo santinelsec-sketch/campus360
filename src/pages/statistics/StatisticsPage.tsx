@@ -116,7 +116,7 @@ export const StatisticsPage: React.FC = () => {
               : 'border-transparent text-slate-500 hover:text-slate-700'
           }`}
         >
-          <span>👥</span> Effectifs & Démographie
+          Effectifs & Démographie
         </button>
         <button
           onClick={() => setActiveTab('academique')}
@@ -126,7 +126,7 @@ export const StatisticsPage: React.FC = () => {
               : 'border-transparent text-slate-500 hover:text-slate-700'
           }`}
         >
-          <span>📝</span> Résultats & Réussite
+          Résultats & Réussite
         </button>
         <button
           onClick={() => setActiveTab('absences')}
@@ -136,7 +136,7 @@ export const StatisticsPage: React.FC = () => {
               : 'border-transparent text-slate-500 hover:text-slate-700'
           }`}
         >
-          <span>🚫</span> Assiduité & Absences
+          Assiduité & Absences
         </button>
         <button
           onClick={() => setActiveTab('finances')}
@@ -146,7 +146,7 @@ export const StatisticsPage: React.FC = () => {
               : 'border-transparent text-slate-500 hover:text-slate-700'
           }`}
         >
-          <span>💰</span> Finances & Recouvrement
+          Finances & Recouvrement
         </button>
       </div>
 
@@ -165,11 +165,11 @@ export const StatisticsPage: React.FC = () => {
               <p className="text-xs font-bold text-slate-400 uppercase">Répartition Garçons / Filles</p>
               <div className="flex items-center gap-4 mt-2">
                 <div>
-                  <span className="text-xl font-bold text-blue-600">♂ {s.boysCount}</span>
+                  <span className="text-xl font-bold text-blue-600">G: {s.boysCount}</span>
                   <span className="text-xs text-slate-400 ml-1">({boysPercent}%)</span>
                 </div>
                 <div>
-                  <span className="text-xl font-bold text-rose-500">♀ {s.girlsCount}</span>
+                  <span className="text-xl font-bold text-rose-500">F: {s.girlsCount}</span>
                   <span className="text-xs text-slate-400 ml-1">({girlsPercent}%)</span>
                 </div>
               </div>
@@ -224,8 +224,8 @@ export const StatisticsPage: React.FC = () => {
         <div className="space-y-6">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm flex items-center gap-4">
-              <div className="w-14 h-14 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center text-2xl font-bold">
-                🏆
+              <div className="w-14 h-14 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
+                <svg className="w-7 h-7 text-emerald-600" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 3v4M3 5h4m6 17v-5a2 2 0 012-2h4a2 2 0 012 2v5m-6 0h6M5 11l7-7 7 7M5 19v-8" /></svg>
               </div>
               <div>
                 <p className="text-xs font-bold text-slate-400 uppercase">Taux de Réussite Global (Moyenne &ge; 10/20)</p>
@@ -235,8 +235,8 @@ export const StatisticsPage: React.FC = () => {
             </div>
 
             <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm flex items-center gap-4">
-              <div className="w-14 h-14 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center text-2xl font-bold">
-                📊
+              <div className="w-14 h-14 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
+                <svg className="w-7 h-7 text-blue-600" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" /></svg>
               </div>
               <div>
                 <p className="text-xs font-bold text-slate-400 uppercase">Moyenne Générale de l'Établissement</p>

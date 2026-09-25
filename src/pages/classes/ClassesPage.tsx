@@ -120,7 +120,21 @@ export const ClassesPage: React.FC<ClassesPageProps> = () => {
       if (window.campusAPI?.teacher) {
         const resT = await window.campusAPI.teacher.getAll();
         const data = Array.isArray(resT) ? resT : (resT as any)?.data;
-        if (data) setTeachers(data);
+        if (data && data.length > 0) {
+          setTeachers(data);
+        } else if (window.campusAPI?.staff) {
+          const resS = await window.campusAPI.staff.getAll();
+          const dataS = Array.isArray(resS) ? resS : (resS as any)?.data;
+          if (dataS) {
+            setTeachers(dataS.filter((s: Staff) => s.function === 'Enseignant'));
+          }
+        }
+      } else if (window.campusAPI?.staff) {
+        const resS = await window.campusAPI.staff.getAll();
+        const dataS = Array.isArray(resS) ? resS : (resS as any)?.data;
+        if (dataS) {
+          setTeachers(dataS.filter((s: Staff) => s.function === 'Enseignant'));
+        }
       }
 
       if (window.campusAPI?.class) {
@@ -142,13 +156,7 @@ export const ClassesPage: React.FC<ClassesPageProps> = () => {
   const loadClassStudents = useCallback(async (classId: string) => {
     setLoadingStudents(true);
     try {
-      const rows = (await window.campusAPI?.db?.all(
-        `SELECT id, matricule, first_name, last_name, gender, phone, status
-         FROM students
-         WHERE class_id = ? AND status = 'active'
-         ORDER BY last_name, first_name`,
-        classId
-      )) as StudentInClass[] ?? [];
+      const rows = await window.campusAPI?.classes?.students(classId) as StudentInClass[] ?? [];
       setClassStudents(rows);
     } catch (err) {
       console.error('Failed to load class students:', err);
@@ -506,7 +514,6 @@ export const ClassesPage: React.FC<ClassesPageProps> = () => {
               onClick={handleExportRosterPdf}
               disabled={exportingPdf || classStudents.length === 0}
             >
-              <span className="mr-2">📄</span>
               {exportingPdf ? 'Génération...' : 'Imprimer la liste d\'appel (PDF)'}
             </Button>
             <Button variant="ghost" onClick={() => setShowDetailModal(false)}>

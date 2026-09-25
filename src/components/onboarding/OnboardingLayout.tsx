@@ -1,6 +1,7 @@
 import React from 'react';
 import { Button } from '../ui/Button';
 import { Stepper } from '../ui/Stepper';
+import iconPng from '../../../public/icon.png';
 
 const ONBOARDING_STEPS = [
   { number: 1, label: 'Etablissement' },
@@ -46,9 +47,10 @@ export const OnboardingLayout: React.FC<OnboardingLayoutProps> = ({
         style={{ backgroundColor: '#1B2A4A' }}
       >
         <div className="px-12 pt-10">
-          <h2 className="text-2xl font-bold text-white tracking-tight">
-            Campus360
-          </h2>
+          <div className="flex items-center gap-3">
+            <img src={iconPng} alt="Campus360" className="w-10 h-10 rounded-xl object-contain bg-white/10 p-1" />
+            <h2 className="text-2xl font-bold text-white tracking-tight">Campus360</h2>
+          </div>
         </div>
 
         <div className="px-12 flex-1 flex flex-col justify-center">

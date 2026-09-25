@@ -77,18 +77,11 @@ export const GradesPage: React.FC<GradesPageProps> = () => {
   useEffect(() => {
     (async () => {
       try {
-        const [classRows, periodRows] = await Promise.all([
-          window.campusAPI?.db?.all(
-            `SELECT id, name FROM classes ORDER BY name`
-          ) as Promise<ClassOption[]> | undefined,
-          window.campusAPI?.db?.all(
-            `SELECT gp.id, gp.name
-             FROM grade_periods gp
-             JOIN academic_years ay ON ay.id = gp.academic_year_id
-             WHERE ay.is_current = 1
-             ORDER BY gp.order_num`
-          ) as Promise<PeriodOption[]> | undefined,
-        ]);
+        const bootstrap = await window.campusAPI?.grade?.bootstrap() as {
+          classes: ClassOption[]; periods: PeriodOption[];
+        } | undefined;
+        const classRows = bootstrap?.classes ?? [];
+        const periodRows = bootstrap?.periods ?? [];
         setClasses(classRows ?? []);
         const pList = periodRows && periodRows.length > 0 ? periodRows : [
           { id: 'trimestre_1', name: '1er Trimestre' },
@@ -111,10 +104,7 @@ export const GradesPage: React.FC<GradesPageProps> = () => {
     }
     (async () => {
       try {
-        const rows = (await window.campusAPI?.db?.all(
-          `SELECT id, name, coefficient FROM subjects WHERE class_id = ? ORDER BY name`,
-          [selectedClass]
-        )) as SubjectOption[] ?? [];
+        const rows = await window.campusAPI?.grade?.subjectsByClass(selectedClass) as SubjectOption[] ?? [];
         setSubjects(rows);
         if (rows.length > 0) setSelectedSubject(rows[0].id);
       } catch (err) {
@@ -136,14 +126,8 @@ export const GradesPage: React.FC<GradesPageProps> = () => {
       setLoading(true);
       try {
         const [studentRows, gradeRows] = await Promise.all([
-          window.campusAPI?.db?.all(
-            `SELECT id AS student_id, last_name || ' ' || first_name AS name, matricule
-             FROM students
-             WHERE class_id = ? AND status = 'active'
-             ORDER BY last_name, first_name`,
-            [selectedClass]
-          ) as Promise<StudentRow[]> | undefined,
-          window.campusAPI?.grade?.getByClassSubjectPeriod(
+          window.campusAPI?.grade?.studentsByClass(selectedClass) as Promise<StudentRow[]> | undefined,
+          window.campusAPI?.grade?.list(
             selectedClass,
             selectedSubject,
             selectedPeriod
@@ -233,12 +217,24 @@ export const GradesPage: React.FC<GradesPageProps> = () => {
 
         const existing = existingGrades.find((e) => e.student_id === g.student_id);
         if (existing) {
-          await window.campusAPI?.grade?.update({
-            ...gradeData,
+          await window.campusAPI?.grade?.edit({
             id: (existing as { id?: string }).id,
+            studentId: g.student_id,
+            subjectId: selectedSubject,
+            periodId: selectedPeriod,
+            value: Number(g.value),
+            coefficient: g.coefficient,
+            observation: g.observation || null,
           });
         } else {
-          await window.campusAPI?.grade?.create(gradeData);
+          await window.campusAPI?.grade?.add({
+            studentId: gradeData.student_id,
+            subjectId: gradeData.subject_id,
+            periodId: gradeData.period_id,
+            value: gradeData.value,
+            coefficient: gradeData.coefficient,
+            observation: gradeData.observation,
+          });
         }
       }
       showToast('Notes enregistrées et rangs mis à jour avec succès.', 'success');
@@ -281,7 +277,7 @@ export const GradesPage: React.FC<GradesPageProps> = () => {
                   showToast(isLocked ? 'Session déverrouillée' : 'Session verrouillée avec succès', 'info');
                 }}
               >
-                {isLocked ? '🔓 Déverrouiller' : '🔒 Verrouiller la session'}
+                {isLocked ? 'Déverrouiller' : 'Verrouiller la session'}
               </Button>
               <Button onClick={handleSave} disabled={saving || isLocked}>
                 {saving ? 'Enregistrement...' : 'Enregistrer les notes'}
@@ -380,7 +376,7 @@ export const GradesPage: React.FC<GradesPageProps> = () => {
             <>
               {isLocked && (
                 <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-xs font-bold text-amber-800 flex items-center justify-between">
-                  <span>🔒 Session d'évaluation verrouillée — Lecture seule</span>
+                  <span>Session d'évaluation verrouillée — Lecture seule</span>
                   <Badge variant="warning">Verrouillé</Badge>
                 </div>
               )}

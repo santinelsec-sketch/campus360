@@ -1,6 +1,6 @@
 {
   "name": "campus360",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "module",
   "description": "Campus360 - Gestion scolaire professionnelle",
   "author": "Campus360",
@@ -8,16 +8,22 @@
   "main": "dist/main/main.js",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build",
+    "build": "tsc && vite build && tsc -p tsconfig.electron.json && node scripts/make-electron-cjs.cjs",
     "preview": "vite preview",
-    "electron:dev": "concurrently \"vite\" \"wait-on http://localhost:5173 && electron .\"",
+    "electron:dev": "tsc -p tsconfig.electron.json && node scripts/make-electron-cjs.cjs && concurrently \"vite\" \"wait-on http://localhost:5173 && electron .\"",
     "electron:build": "vite build && tsc -p tsconfig.electron.json && node scripts/make-electron-cjs.cjs && electron-builder",
     "electron:publish": "electron-builder --win --publish always",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "server:build": "tsc -p server/tsconfig.json",
+    "server:typecheck": "tsc -p server/tsconfig.json --noEmit",
+    "server:test": "node --test server/test/*.test.js",
+    "server:start": "node server/dist/app/server.js",
+    "seed": "powershell -Command \"$env:ELECTRON_RUN_AS_NODE='1'; & .\\node_modules\\electron\\dist\\electron.exe .\\node_modules\\tsx\\dist\\cli.mjs seed/seed-test-data.ts\""
   },
   "build": {
     "appId": "com.campus360.app",
     "productName": "Campus360",
+    "asar": true,
     "artifactName": "Campus360-${version}-${arch}-setup.${ext}",
     "directories": {
       "output": "release",
@@ -78,23 +84,24 @@
     }
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.116.0",
     "argon2": "^0.40.1",
     "better-sqlite3": "^11.0.0",
     "crypto-js": "^4.2.0",
     "dotenv": "^17.4.2",
+    "electron-store": "^11.0.2",
     "electron-updater": "^6.8.9",
     "jspdf": "^2.5.1",
-    "nodemailer": "^9.1.0",
     "qrcode": "^1.5.3",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-router-dom": "^6.26.0",
     "resend": "^6.25.0",
-    "uuid": "^10.0.0"
+    "uuid": "^10.0.0",
+    "zod": "^4.5.4"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.8",
-    "@types/nodemailer": "^8.0.1",
     "@types/qrcode": "^1.5.5",
     "@types/react": "^18.3.3",
     "@types/react-dom": "^18.3.0",
@@ -107,6 +114,7 @@
     "postcss": "^8.4.41",
     "sharp": "^0.35.4",
     "tailwindcss": "^3.4.9",
+    "tsx": "^4.23.13",
     "typescript": "^5.5.4",
     "vite": "^5.4.0",
     "wait-on": "^7.2.0"

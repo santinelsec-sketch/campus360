@@ -77,9 +77,7 @@ export const StaffPage: React.FC<StaffPageProps> = () => {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const allRows = (await window.campusAPI?.db?.all(
-        `SELECT * FROM staff ORDER BY last_name, first_name`
-      )) as StaffRecord[] ?? [];
+      const allRows = await window.campusAPI?.staffDirectory?.list() as StaffRecord[] ?? [];
 
       setStaff(allRows);
     } catch (err) {

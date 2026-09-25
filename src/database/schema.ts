@@ -258,18 +258,6 @@ export function initDatabase(dbPath: string): Database.Database {
   `);
 
   db.exec(`
-    CREATE TABLE IF NOT EXISTS email_verifications (
-      id          TEXT PRIMARY KEY,
-      user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      code        TEXT NOT NULL,
-      expires_at  TEXT NOT NULL,
-      used        INTEGER NOT NULL DEFAULT 0,
-      attempts    INTEGER NOT NULL DEFAULT 0,
-      created_at  TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-  `);
-
-  db.exec(`
     CREATE TABLE IF NOT EXISTS notification_settings (
       id          TEXT PRIMARY KEY,
       school_id   TEXT REFERENCES schools(id) ON DELETE CASCADE,

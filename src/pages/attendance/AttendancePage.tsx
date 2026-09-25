@@ -49,10 +49,10 @@ interface QuickStudent {
 
 const STATUS_OPTIONS = [
   { value: '', label: 'Tous les statuts' },
-  { value: 'present', label: '☑ Présent' },
-  { value: 'absent', label: '☐ Absent' },
-  { value: 'late', label: '⏱ Retard' },
-  { value: 'excused', label: '📝 Justifié' },
+  { value: 'present', label: 'Présent' },
+  { value: 'absent', label: 'Absent' },
+  { value: 'late', label: 'Retard' },
+  { value: 'excused', label: 'Justifié' },
 ];
 
 const TIME_SLOT_OPTIONS = [
@@ -74,13 +74,13 @@ const EMPTY_FORM = {
 function statusBadge(status: string) {
   switch (status) {
     case 'present':
-      return <Badge variant="success">☑ Présent</Badge>;
+      return <Badge variant="success">Présent</Badge>;
     case 'absent':
-      return <Badge variant="error">☐ Absent</Badge>;
+      return <Badge variant="error">Absent</Badge>;
     case 'late':
-      return <Badge variant="warning">⏱ Retard</Badge>;
+      return <Badge variant="warning">Retard</Badge>;
     case 'excused':
-      return <Badge variant="info">📝 Justifié</Badge>;
+      return <Badge variant="info">Justifié</Badge>;
     default:
       return <Badge variant="neutral">{status}</Badge>;
   }
@@ -206,10 +206,7 @@ export const AttendancePage: React.FC<AttendancePageProps> = () => {
   const handleDelete = useCallback(
     async (record: AttendanceRecord) => {
       try {
-        await window.campusAPI?.db?.run(
-          'DELETE FROM attendance WHERE id = ?',
-          record.id
-        );
+        await window.campusAPI?.attendance?.delete(record.id);
         showToast('Enregistrement supprimé', 'success');
         fetchData();
       } catch {
@@ -224,17 +221,7 @@ export const AttendancePage: React.FC<AttendancePageProps> = () => {
     if (!targetClass || !quickDate) return;
     try {
       const api = window.campusAPI;
-      const result = (await api?.db?.all(
-        `SELECT s.id, s.last_name || ' ' || s.first_name as name,
-         COALESCE(a.status, 'present') as status,
-         COALESCE(a.time_slot, 'Matin (07h-12h)') as time_slot
-         FROM students s
-         LEFT JOIN attendance a ON a.student_id = s.id AND a.date = ?
-         WHERE s.class_id = ? AND s.status = 'active'
-         ORDER BY s.last_name, s.first_name`,
-        quickDate,
-        targetClass
-      )) as QuickStudent[] ?? [];
+      const result = await api?.attendance?.quickList(targetClass, quickDate) as QuickStudent[] ?? [];
       setQuickStudents(result);
       setShowQuickView(true);
     } catch {
@@ -337,7 +324,7 @@ export const AttendancePage: React.FC<AttendancePageProps> = () => {
               }
             }}
           >
-            📋 Faire l'appel rapide
+            Faire l'appel rapide
           </Button>
           <Button onClick={() => setShowAddModal(true)}>+ Enregistrer une absence</Button>
         </div>
@@ -439,10 +426,10 @@ export const AttendancePage: React.FC<AttendancePageProps> = () => {
               value={form.status}
               onChange={(e) => updateForm('status', e.target.value)}
               options={[
-                { value: 'present', label: '☑ Présent' },
-                { value: 'absent', label: '☐ Absent' },
-                { value: 'late', label: '⏱ Retard' },
-                { value: 'excused', label: '📝 Justifié' },
+                { value: 'present', label: 'Présent' },
+                { value: 'absent', label: 'Absent' },
+                { value: 'late', label: 'Retard' },
+                { value: 'excused', label: 'Justifié' },
               ]}
               required
             />

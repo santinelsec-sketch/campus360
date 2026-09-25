@@ -368,7 +368,6 @@ await window.campusAPI.backup.delete('/path/to/backup.c360bak');
 ```env
 CAMPUS360_PRIVATE_KEY=<contents of private.key>
 CAMPUS360_STRIPE_KEY=sk_live_...
-CAMPUS360_EMAIL_SERVICE=smtp://...
 ```
 
 ### Jamais en clair!

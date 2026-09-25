@@ -1,21 +1,127 @@
-import { ipcMain, app } from 'electron';
+import { ipcMain, app, type IpcMainInvokeEvent } from 'electron';
 import path from 'path';
 import fs from 'fs';
 import { v4 as uuidv4 } from 'uuid';
+import { z } from 'zod';
 import { getDatabase } from '../database/connection';
 import {
   hashPassword,
   verifyPassword,
   generateToken,
-  generateVerificationCode,
-  hashVerificationCode,
-  verifyVerificationCode,
 } from './security';
-import { sendVerificationEmail } from './email-service';
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
 const GENERIC_ERROR = { success: false, error: 'Une erreur est survenue.' };
+
+const senderRoles = new Map<number, string>();
+
+function requireRole(event: IpcMainInvokeEvent, allowedRoles: readonly string[]): void {
+  const role = senderRoles.get(event.sender.id);
+  if (!role || !allowedRoles.includes(role)) {
+    throw new Error('Permission refusée.');
+  }
+}
+
+const readStudentRoles = ['admin', 'secretaire', 'enseignant', 'surveillant', 'comptable'] as const;
+const writeStudentRoles = ['admin', 'secretaire'] as const;
+
+const emptyPayloadSchema = z.object({}).strict();
+const idPayloadSchema = z.object({ id: z.string().uuid() }).strict();
+const studentPayloadSchema = z.object({
+  id: z.string().uuid().optional(),
+  first_name: z.string().trim().min(1).max(100),
+  last_name: z.string().trim().min(1).max(100),
+  date_of_birth: z.string().date().nullable().optional(),
+  gender: z.string().trim().max(30).nullable().optional(),
+  class_id: z.string().uuid().nullable().optional(),
+  guardian_id: z.string().uuid().nullable().optional(),
+  phone: z.string().trim().max(50).nullable().optional(),
+  address: z.string().trim().max(500).nullable().optional(),
+  photo_path: z.string().trim().max(500).nullable().optional(),
+}).strict();
+const guardianPayloadSchema = z.object({
+  id: z.string().uuid().nullable().optional(),
+  full_name: z.string().trim().min(1).max(200),
+  phone: z.string().trim().max(50).nullable().optional(),
+  email: z.string().trim().email().max(255).nullable().optional(),
+  occupation: z.string().trim().max(100).nullable().optional(),
+  relationship: z.string().trim().max(100).nullable().optional(),
+}).strict();
+const studentDossierSchema = z.object({ studentId: z.string().uuid() }).strict();
+const adminPayloadSchema = z.object({}).strict();
+const academicYearCreateSchema = z.object({
+  schoolId: z.string().uuid(), year: z.string().trim().min(4).max(20),
+  startDate: z.string().date(), endDate: z.string().date(),
+}).strict();
+const periodCreateSchema = z.object({
+  academicYearId: z.string().uuid(), name: z.string().trim().min(1).max(100),
+  startDate: z.string().date().nullable().optional(), endDate: z.string().date().nullable().optional(),
+}).strict();
+const userCreateSchema = z.object({
+  fullName: z.string().trim().min(2).max(200), email: z.string().trim().email().max(255),
+  password: z.string().min(8).max(100), role: z.enum(['admin', 'secretaire', 'enseignant', 'surveillant', 'comptable']),
+}).strict();
+const userStatusSchema = z.object({ id: z.string().uuid(), active: z.boolean() }).strict();
+const userRoleSchema = z.object({
+  id: z.string().uuid(), role: z.enum(['admin', 'secretaire', 'enseignant', 'surveillant', 'comptable']),
+}).strict();
+const bulletinClassSchema = z.object({ classId: z.string().min(1) }).strict();
+const bulletinStudentSchema = z.object({ studentId: z.string().min(1) }).strict();
+const bulletinGradesSchema = z.object({ studentId: z.string().min(1), periodId: z.string().min(1) }).strict();
+const bulletinSubjectAverageSchema = z.object({ subjectName: z.string().min(1).max(255), classId: z.string().min(1), periodId: z.string().min(1) }).strict();
+const bulletinRankingSchema = z.object({ classId: z.string().min(1), periodId: z.string().min(1) }).strict();
+const gradeClassSchema = z.object({ classId: z.string().uuid() }).strict();
+const gradeQuerySchema = z.object({ classId: z.string().uuid(), subjectId: z.string().uuid(), periodId: z.string().uuid() }).strict();
+const gradeCreateSchema = z.object({
+  studentId: z.string().uuid(), subjectId: z.string().uuid(), periodId: z.string().uuid(),
+  value: z.number().min(0).max(20), coefficient: z.number().positive().nullable().optional(), observation: z.string().max(1000).nullable().optional(),
+}).strict();
+const gradeUpdateSchema = gradeCreateSchema.extend({ id: z.string().uuid() }).strict();
+const enrollmentCreateSchema = z.object({
+  studentId: z.string().uuid(), classId: z.string().uuid(), academicYearId: z.string().uuid(),
+  enrollmentDate: z.string().date(), type: z.string().trim().min(1).max(50),
+}).strict();
+const enrollmentStudentSchema = z.object({ studentId: z.string().uuid() }).strict();
+const enrollmentIdSchema = z.object({ id: z.string().uuid() }).strict();
+const attendanceDeleteSchema = z.object({ id: z.string().uuid() }).strict();
+const attendanceQuickSchema = z.object({ classId: z.string().uuid(), date: z.string().date() }).strict();
+const localUserByEmailSchema = z.object({ email: z.string().email() }).strict();
+const localUserCreateSchema = z.object({
+  id: z.string().uuid(), fullName: z.string().trim().min(2).max(200), email: z.string().email(), passwordHash: z.string().min(1),
+}).strict();
+const localUserVerifySchema = z.object({ id: z.string().uuid() }).strict();
+const documentCustomizationSchema = z.object({
+  bulletin: z.object({
+    headerLines: z.array(z.string().max(200)).max(8).optional(),
+    titleTemplate: z.string().max(120).optional(),
+    signatureTitle: z.string().max(120).optional(),
+    signatureName: z.string().max(200).optional(),
+    signaturePlace: z.string().max(120).optional(),
+    groups: z.array(z.object({
+      label: z.string().max(80),
+      subjects: z.array(z.string().max(120)).max(30),
+    })).max(6).optional(),
+  }).optional(),
+  card: z.object({
+    headerFr: z.string().max(200).optional(),
+    headerAr: z.string().max(200).optional(),
+    cardTitle: z.string().max(120).optional(),
+    schoolTypeLabel: z.string().max(80).optional(),
+    quartier: z.string().max(200).optional(),
+    bp: z.string().max(60).optional(),
+    directorTitle: z.string().max(120).optional(),
+    directorPhones: z.string().max(120).optional(),
+    validityFr: z.string().max(400).optional(),
+    validityAr: z.string().max(400).optional(),
+    showFlag: z.boolean().optional(),
+    colors: z.object({
+      background: z.string().regex(/^#[0-9A-Fa-f]{6}$/).optional(),
+      accent: z.string().regex(/^#[0-9A-Fa-f]{6}$/).optional(),
+      title: z.string().regex(/^#[0-9A-Fa-f]{6}$/).optional(),
+    }).optional(),
+  }).optional(),
+}).strict();
 
 /** Wrap an IPC handler so it always returns a safe shape on error. */
 function safeHandler<T extends (...args: any[]) => any>(
@@ -79,40 +185,33 @@ export function registerAllHandlers(): void {
   }
 
   // ========================================================================
-  // DB raw helpers
+  // Auth
   // ========================================================================
 
-  ipcMain.handle('db:query', safeHandler((_event, sql: string, params?: unknown[]) => {
+  ipcMain.handle('ipc:auth:local-user', safeHandler((event, payload: unknown) => {
+    const data = localUserByEmailSchema.parse(payload);
     const db = getDatabase();
-    const stmt = db.prepare(sql);
-    const rows = params ? stmt.all(...params) : stmt.all();
-    return { success: true, data: rows };
-  }));
-
-  ipcMain.handle('db:run', safeHandler((_event, sql: string, params?: unknown[]) => {
-    const db = getDatabase();
-    const stmt = db.prepare(sql);
-    const result = params ? stmt.run(...params) : stmt.run();
-    return { success: true, data: result };
-  }));
-
-  ipcMain.handle('db:all', safeHandler((_event, sql: string, params?: unknown[]) => {
-    const db = getDatabase();
-    const stmt = db.prepare(sql);
-    const rows = params ? stmt.all(...params) : stmt.all();
-    return { success: true, data: rows };
-  }));
-
-  ipcMain.handle('db:get', safeHandler((_event, sql: string, params?: unknown[]) => {
-    const db = getDatabase();
-    const stmt = db.prepare(sql);
-    const row = params ? stmt.get(...params) : stmt.get();
+    const row = db.prepare(`SELECT id, full_name, email FROM users WHERE email = ?`).get(data.email);
     return { success: true, data: row };
   }));
 
-  // ========================================================================
-  // Auth
-  // ========================================================================
+  ipcMain.handle('ipc:auth:create-local-user', safeHandler((event, payload: unknown) => {
+    const data = localUserCreateSchema.parse(payload);
+    const db = getDatabase();
+    const role = db.prepare(`SELECT id FROM roles WHERE name = 'admin'`).get() as { id: string } | undefined;
+    if (!role) throw new Error('Rôle admin introuvable.');
+    db.prepare(
+      `INSERT INTO users (id, full_name, email, password_hash, role_id, is_email_verified, is_active, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 1, 1, datetime('now'), datetime('now'))`
+    ).run(data.id, data.fullName, data.email, data.passwordHash, role.id);
+    return { success: true };
+  }));
+
+  ipcMain.handle('ipc:auth:verify-local-user', safeHandler((event, payload: unknown) => {
+    const { id } = localUserVerifySchema.parse(payload);
+    getDatabase().prepare(`UPDATE users SET is_email_verified = 1, updated_at = datetime('now') WHERE id = ?`).run(id);
+    return { success: true };
+  }));
 
   ipcMain.handle('auth:login', safeHandler(async (_event, credentials: { email: string; password: string }) => {
     const db = getDatabase();
@@ -206,6 +305,10 @@ export function registerAllHandlers(): void {
       `INSERT INTO sessions (id, user_id, token, expires_at, is_active, created_at)
        VALUES (?, ?, ?, ?, 1, datetime('now'))`
     ).run(id, userId, token, expiresAt);
+    const role = db.prepare(
+      `SELECT r.name AS role_name FROM users u LEFT JOIN roles r ON r.id = u.role_id WHERE u.id = ?`
+    ).get(userId) as { role_name?: string } | undefined;
+    if (role?.role_name) senderRoles.set(_event.sender.id, role.role_name);
     return { success: true, data: { id, token, expires_at: expiresAt } };
   }));
 
@@ -246,6 +349,8 @@ export function registerAllHandlers(): void {
         error: 'Adresse e-mail non vérifiée.',
       };
     }
+
+    senderRoles.set(_event.sender.id, row.role_name || 'admin');
 
     return {
       success: true,
@@ -355,10 +460,128 @@ export function registerAllHandlers(): void {
 
   ipcMain.handle('school:upload-logo', handleFileUpload('logos'));
   ipcMain.handle('school:upload-stamp', handleFileUpload('stamps'));
+  ipcMain.handle('student:upload-photo', handleFileUpload('photos-eleves'));
 
   // ========================================================================
   // Student
   // ========================================================================
+
+  ipcMain.handle('ipc:students:list', safeHandler((event, payload: unknown) => {
+    requireRole(event, readStudentRoles);
+    const { includeArchived } = z.object({ includeArchived: z.boolean().default(true) }).strict().parse(payload);
+    const db = getDatabase();
+    const statusClause = includeArchived ? '' : `WHERE s.status = 'active'`;
+    const rows = db.prepare(
+      `SELECT s.*, c.name AS class_name
+       FROM students s
+       LEFT JOIN classes c ON c.id = s.class_id
+       ${statusClause}
+       ORDER BY s.last_name, s.first_name`
+    ).all();
+    return { success: true, data: rows };
+  }));
+
+  ipcMain.handle('ipc:classes:options', safeHandler((event, payload: unknown) => {
+    requireRole(event, readStudentRoles);
+    emptyPayloadSchema.parse(payload);
+    const db = getDatabase();
+    const rows = db.prepare(`SELECT id, name FROM classes ORDER BY name`).all();
+    return { success: true, data: rows };
+  }));
+
+  ipcMain.handle('ipc:classes:students', safeHandler((event, payload: unknown) => {
+    requireRole(event, readStudentRoles);
+    const { id } = idPayloadSchema.parse(payload);
+    const db = getDatabase();
+    const rows = db.prepare(
+      `SELECT id, matricule, first_name, last_name, gender, phone, status
+       FROM students WHERE class_id = ? AND status = 'active'
+       ORDER BY last_name, first_name`
+    ).all(id);
+    return { success: true, data: rows };
+  }));
+
+  ipcMain.handle('ipc:guardians:get', safeHandler((event, payload: unknown) => {
+    requireRole(event, readStudentRoles);
+    const { id } = idPayloadSchema.parse(payload);
+    const db = getDatabase();
+    const row = db.prepare(`SELECT * FROM guardians WHERE id = ?`).get(id);
+    return { success: true, data: row };
+  }));
+
+  ipcMain.handle('ipc:students:dossier', safeHandler((event, payload: unknown) => {
+    requireRole(event, readStudentRoles);
+    const { studentId } = studentDossierSchema.parse(payload);
+    const db = getDatabase();
+    const grades = db.prepare(
+      `SELECT g.*, sub.name AS subject_name, sub.coefficient
+       FROM grades g JOIN subjects sub ON sub.id = g.subject_id
+       WHERE g.student_id = ? ORDER BY g.created_at DESC`
+    ).all(studentId);
+    const attendance = db.prepare(
+      `SELECT a.* FROM attendance a WHERE a.student_id = ?
+       ORDER BY a.date DESC LIMIT 30`
+    ).all(studentId);
+    const payments = db.prepare(
+      `SELECT p.* FROM payments p
+       WHERE p.student_id = ? ORDER BY p.date DESC`
+    ).all(studentId);
+    return { success: true, data: { grades, attendance, payments } };
+  }));
+
+  ipcMain.handle('ipc:guardians:save', safeHandler((event, payload: unknown) => {
+    requireRole(event, writeStudentRoles);
+    const data = guardianPayloadSchema.parse(payload);
+    const db = getDatabase();
+    const id = data.id ?? uuidv4();
+    if (data.id) {
+      db.prepare(
+        `UPDATE guardians SET full_name = ?, phone = ?, email = ?, occupation = ?, relationship = ? WHERE id = ?`
+      ).run(data.full_name, data.phone ?? null, data.email ?? null, data.occupation ?? null, data.relationship ?? null, id);
+    } else {
+      db.prepare(
+        `INSERT INTO guardians (id, full_name, phone, email, occupation, relationship, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, datetime('now'))`
+      ).run(id, data.full_name, data.phone ?? null, data.email ?? null, data.occupation ?? null, data.relationship ?? null);
+    }
+    return { success: true, data: db.prepare(`SELECT * FROM guardians WHERE id = ?`).get(id) };
+  }));
+
+  ipcMain.handle('ipc:students:create', safeHandler((event, payload: unknown) => {
+    requireRole(event, writeStudentRoles);
+    const data = studentPayloadSchema.omit({ id: true }).parse(payload);
+    const db = getDatabase();
+    const id = uuidv4();
+    const matricule = generateMatricule('C360');
+    db.prepare(
+      `INSERT INTO students (id, matricule, first_name, last_name, date_of_birth, gender,
+         class_id, guardian_id, phone, address, photo_path, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', datetime('now'), datetime('now'))`
+    ).run(id, matricule, data.first_name, data.last_name, data.date_of_birth ?? null, data.gender ?? null,
+      data.class_id ?? null, data.guardian_id ?? null, data.phone ?? null, data.address ?? null, data.photo_path ?? null);
+    return { success: true, data: db.prepare(`SELECT * FROM students WHERE id = ?`).get(id) };
+  }));
+
+  ipcMain.handle('ipc:students:update', safeHandler((event, payload: unknown) => {
+    requireRole(event, writeStudentRoles);
+    const data = studentPayloadSchema.required({ id: true }).parse(payload);
+    const db = getDatabase();
+    db.prepare(
+      `UPDATE students SET first_name = ?, last_name = ?, date_of_birth = ?, gender = ?,
+       class_id = ?, guardian_id = ?, phone = ?, address = ?, photo_path = ?, updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(data.first_name, data.last_name, data.date_of_birth ?? null, data.gender ?? null,
+      data.class_id ?? null, data.guardian_id ?? null, data.phone ?? null, data.address ?? null, data.photo_path ?? null, data.id);
+    return { success: true, data: db.prepare(`SELECT * FROM students WHERE id = ?`).get(data.id) };
+  }));
+
+  ipcMain.handle('ipc:students:archive', safeHandler((event, payload: unknown) => {
+    requireRole(event, writeStudentRoles);
+    const { id } = idPayloadSchema.parse(payload);
+    const db = getDatabase();
+    db.prepare(`UPDATE students SET status = 'archived', updated_at = datetime('now') WHERE id = ?`).run(id);
+    return { success: true };
+  }));
 
   ipcMain.handle('student:create', safeHandler((_event, data: Record<string, unknown>) => {
     const db = getDatabase();
@@ -445,6 +668,14 @@ export function registerAllHandlers(): void {
   // Staff
   // ========================================================================
 
+  ipcMain.handle('ipc:staff:list', safeHandler((event, payload: unknown) => {
+    requireRole(event, readStudentRoles);
+    emptyPayloadSchema.parse(payload);
+    const db = getDatabase();
+    const rows = db.prepare(`SELECT * FROM staff ORDER BY last_name, first_name`).all();
+    return { success: true, data: rows };
+  }));
+
   ipcMain.handle('staff:create', safeHandler((_event, data: Record<string, unknown>) => {
     const db = getDatabase();
     const id = uuidv4();
@@ -511,6 +742,218 @@ export function registerAllHandlers(): void {
   // ========================================================================
   // Class
   // ========================================================================
+
+  ipcMain.handle('ipc:bulletins:bootstrap', safeHandler((event, payload: unknown) => {
+    requireRole(event, readStudentRoles);
+    emptyPayloadSchema.parse(payload);
+    const db = getDatabase();
+    const classes = db.prepare(`SELECT id, name FROM classes ORDER BY name`).all();
+    const periods = db.prepare(
+      `SELECT gp.id, gp.name FROM grade_periods gp JOIN academic_years ay ON ay.id = gp.academic_year_id
+       WHERE ay.is_current = 1 ORDER BY gp.order_num`
+    ).all();
+    const school = db.prepare(`SELECT * FROM schools LIMIT 1`).get();
+    const year = db.prepare(`SELECT year FROM academic_years WHERE is_current = 1 LIMIT 1`).get();
+    return { success: true, data: { classes, periods, school, year } };
+  }));
+
+  ipcMain.handle('ipc:bulletins:students-by-class', safeHandler((event, payload: unknown) => {
+    requireRole(event, readStudentRoles);
+    const { classId } = bulletinClassSchema.parse(payload);
+    const rows = getDatabase().prepare(
+      `SELECT id, last_name || ' ' || first_name AS label, matricule FROM students
+       WHERE class_id = ? AND status = 'active' ORDER BY last_name, first_name`
+    ).all(classId);
+    return { success: true, data: rows };
+  }));
+
+  ipcMain.handle('ipc:bulletins:student', safeHandler((event, payload: unknown) => {
+    requireRole(event, readStudentRoles);
+    const { studentId } = bulletinStudentSchema.parse(payload);
+    return { success: true, data: getDatabase().prepare(
+      `SELECT last_name || ' ' || first_name AS name, matricule FROM students WHERE id = ?`
+    ).get(studentId) };
+  }));
+
+  ipcMain.handle('ipc:bulletins:grades', safeHandler((event, payload: unknown) => {
+    requireRole(event, readStudentRoles);
+    const { studentId, periodId } = bulletinGradesSchema.parse(payload);
+    const rows = getDatabase().prepare(
+      `SELECT g.value, g.coefficient, g.observation, g.evaluation_type, s.name AS subject_name
+       FROM grades g JOIN subjects s ON s.id = g.subject_id
+       WHERE g.student_id = ? AND g.period_id = ? ORDER BY s.name`
+    ).all(studentId, periodId);
+    return { success: true, data: rows };
+  }));
+
+  ipcMain.handle('ipc:bulletins:subject-average', safeHandler((event, payload: unknown) => {
+    requireRole(event, readStudentRoles);
+    const data = bulletinSubjectAverageSchema.parse(payload);
+    const row = getDatabase().prepare(
+      `SELECT AVG(g.value) AS avg FROM grades g JOIN subjects s ON s.id = g.subject_id
+       WHERE s.name = ? AND s.class_id = ? AND g.period_id = ?`
+    ).get(data.subjectName, data.classId, data.periodId);
+    return { success: true, data: row };
+  }));
+
+  ipcMain.handle('ipc:bulletins:ranking', safeHandler((event, payload: unknown) => {
+    requireRole(event, readStudentRoles);
+    const { classId, periodId } = bulletinRankingSchema.parse(payload);
+    const rows = getDatabase().prepare(
+      `SELECT g.student_id,
+       ROUND(SUM(g.value * COALESCE(g.coefficient, 1)) / SUM(COALESCE(g.coefficient, 1)), 2) AS avg
+       FROM grades g JOIN students s ON s.id = g.student_id
+       WHERE s.class_id = ? AND s.status = 'active' AND g.period_id = ?
+       GROUP BY g.student_id ORDER BY avg DESC`
+    ).all(classId, periodId);
+    return { success: true, data: rows };
+  }));
+
+  ipcMain.handle('ipc:settings:academic-years:list', safeHandler((event, payload: unknown) => {
+    requireRole(event, ['admin']);
+    adminPayloadSchema.parse(payload);
+    return { success: true, data: getDatabase().prepare(`SELECT * FROM academic_years ORDER BY year DESC`).all() };
+  }));
+
+  // ── Personnalisation des documents (bulletins / cartes) ────────────────
+
+  ipcMain.handle('ipc:settings:document-customization:get', safeHandler((event, payload: unknown) => {
+    requireRole(event, readStudentRoles);
+    emptyPayloadSchema.parse(payload);
+    const row = getDatabase().prepare(
+      `SELECT ss.value FROM school_settings ss WHERE ss.key = 'document_customization' LIMIT 1`
+    ).get() as { value: string } | undefined;
+    if (!row?.value) return { success: true, data: {} };
+    try {
+      return { success: true, data: JSON.parse(row.value) };
+    } catch {
+      return { success: true, data: {} };
+    }
+  }));
+
+  ipcMain.handle('ipc:settings:document-customization:set', safeHandler((event, payload: unknown) => {
+    requireRole(event, ['admin']);
+    const data = documentCustomizationSchema.parse(payload);
+    const json = JSON.stringify(data);
+    const db = getDatabase();
+    const existing = db.prepare(
+      `SELECT ss.id FROM school_settings ss WHERE ss.key = 'document_customization' LIMIT 1`
+    ).get() as { id: string } | undefined;
+    if (existing) {
+      db.prepare(
+        `UPDATE school_settings SET value = ?, updated_at = datetime('now') WHERE id = ?`
+      ).run(json, existing.id);
+    } else {
+      const school = db.prepare(`SELECT id FROM schools LIMIT 1`).get() as { id: string } | undefined;
+      if (!school) throw new Error('Aucun établissement trouvé.');
+      db.prepare(
+        `INSERT INTO school_settings (id, school_id, key, value) VALUES (?, ?, 'document_customization', ?)`
+      ).run(uuidv4(), school.id, json);
+    }
+    return { success: true };
+  }));
+
+  ipcMain.handle('ipc:settings:periods:list', safeHandler((event, payload: unknown) => {
+    requireRole(event, ['admin']);
+    const { academicYearId } = z.object({ academicYearId: z.string().uuid() }).strict().parse(payload);
+    return { success: true, data: getDatabase().prepare(`SELECT * FROM grade_periods WHERE academic_year_id = ? ORDER BY start_date`).all(academicYearId) };
+  }));
+
+  ipcMain.handle('ipc:settings:academic-years:create', safeHandler((event, payload: unknown) => {
+    requireRole(event, ['admin']);
+    const data = academicYearCreateSchema.parse(payload);
+    const id = uuidv4();
+    getDatabase().prepare(
+      `INSERT INTO academic_years (id, school_id, year, start_date, end_date, is_current)
+       VALUES (?, ?, ?, ?, ?, 1)`
+    ).run(id, data.schoolId, data.year, data.startDate, data.endDate);
+    return { success: true, data: { id } };
+  }));
+
+  ipcMain.handle('ipc:settings:periods:create', safeHandler((event, payload: unknown) => {
+    requireRole(event, ['admin']);
+    const data = periodCreateSchema.parse(payload);
+    const id = uuidv4();
+    getDatabase().prepare(
+      `INSERT INTO grade_periods (id, academic_year_id, name, start_date, end_date)
+       VALUES (?, ?, ?, ?, ?)`
+    ).run(id, data.academicYearId, data.name, data.startDate ?? null, data.endDate ?? null);
+    return { success: true, data: { id } };
+  }));
+
+  ipcMain.handle('ipc:settings:periods:delete', safeHandler((event, payload: unknown) => {
+    requireRole(event, ['admin']);
+    const { id } = idPayloadSchema.parse(payload);
+    getDatabase().prepare(`DELETE FROM grade_periods WHERE id = ?`).run(id);
+    return { success: true };
+  }));
+
+  ipcMain.handle('ipc:settings:users:list', safeHandler((event, payload: unknown) => {
+    requireRole(event, ['admin']);
+    adminPayloadSchema.parse(payload);
+    const rows = getDatabase().prepare(
+      `SELECT u.id, u.full_name, u.email, r.name AS role,
+       CASE u.is_active WHEN 1 THEN 'active' ELSE 'inactive' END AS status, u.created_at
+       FROM users u LEFT JOIN roles r ON r.id = u.role_id ORDER BY u.created_at DESC`
+    ).all();
+    return { success: true, data: rows };
+  }));
+
+  ipcMain.handle('ipc:settings:sessions:list', safeHandler((event, payload: unknown) => {
+    requireRole(event, ['admin']);
+    adminPayloadSchema.parse(payload);
+    const rows = getDatabase().prepare(
+      `SELECT s.id, u.full_name AS user_name, '' AS device, s.created_at
+       FROM sessions s JOIN users u ON u.id = s.user_id
+       WHERE s.is_active = 1 ORDER BY s.created_at DESC`
+    ).all();
+    return { success: true, data: rows };
+  }));
+
+  ipcMain.handle('ipc:settings:backups:list', safeHandler((event, payload: unknown) => {
+    requireRole(event, ['admin']);
+    adminPayloadSchema.parse(payload);
+    return { success: true, data: getDatabase().prepare(`SELECT id, created_at AS date, size FROM backups ORDER BY created_at DESC`).all() };
+  }));
+
+  ipcMain.handle('ipc:settings:users:create', safeHandler(async (event, payload: unknown) => {
+    requireRole(event, ['admin']);
+    const data = userCreateSchema.parse(payload);
+    const db = getDatabase();
+    const role = db.prepare(`SELECT id FROM roles WHERE name = ?`).get(data.role) as { id: string } | undefined;
+    if (!role) throw new Error('Rôle introuvable.');
+    const id = uuidv4();
+    const passwordHash = await hashPassword(data.password);
+    db.prepare(
+      `INSERT INTO users (id, full_name, email, password_hash, role_id, is_email_verified, is_active)
+       VALUES (?, ?, ?, ?, ?, 1, 1)`
+    ).run(id, data.fullName, data.email, passwordHash, role.id);
+    return { success: true, data: { id } };
+  }));
+
+  ipcMain.handle('ipc:settings:users:set-status', safeHandler((event, payload: unknown) => {
+    requireRole(event, ['admin']);
+    const data = userStatusSchema.parse(payload);
+    getDatabase().prepare(`UPDATE users SET is_active = ?, updated_at = datetime('now') WHERE id = ?`).run(data.active ? 1 : 0, data.id);
+    return { success: true };
+  }));
+
+  ipcMain.handle('ipc:settings:users:set-role', safeHandler((event, payload: unknown) => {
+    requireRole(event, ['admin']);
+    const data = userRoleSchema.parse(payload);
+    getDatabase().prepare(
+      `UPDATE users SET role_id = (SELECT id FROM roles WHERE name = ?), updated_at = datetime('now') WHERE id = ?`
+    ).run(data.role, data.id);
+    return { success: true };
+  }));
+
+  ipcMain.handle('ipc:settings:sessions:logout-all', safeHandler((event, payload: unknown) => {
+    requireRole(event, ['admin']);
+    adminPayloadSchema.parse(payload);
+    getDatabase().prepare(`UPDATE sessions SET is_active = 0`).run();
+    senderRoles.clear();
+    return { success: true };
+  }));
 
   ipcMain.handle('class:create', safeHandler((_event, data: Record<string, unknown>) => {
     const db = getDatabase();
@@ -600,6 +1043,55 @@ export function registerAllHandlers(): void {
   // Enrollment
   // ========================================================================
 
+  ipcMain.handle('ipc:enrollments:bootstrap', safeHandler((event, payload: unknown) => {
+    requireRole(event, ['admin', 'secretaire']);
+    emptyPayloadSchema.parse(payload);
+    const db = getDatabase();
+    return { success: true, data: {
+      enrollments: db.prepare(
+        `SELECT e.*, s.last_name || ' ' || s.first_name AS student_name, c.name AS class_name, ay.year AS academic_year
+         FROM enrollments e JOIN students s ON s.id = e.student_id JOIN classes c ON c.id = e.class_id
+         JOIN academic_years ay ON ay.id = e.academic_year_id ORDER BY e.created_at DESC`
+      ).all(),
+      classes: db.prepare(`SELECT id, name FROM classes ORDER BY name`).all(),
+      students: db.prepare(`SELECT id, last_name || ' ' || first_name AS label FROM students WHERE status = 'active' ORDER BY last_name, first_name`).all(),
+      academicYears: db.prepare(`SELECT id, year FROM academic_years ORDER BY year DESC`).all(),
+    } };
+  }));
+
+  ipcMain.handle('ipc:enrollments:history', safeHandler((event, payload: unknown) => {
+    requireRole(event, ['admin', 'secretaire']);
+    const { studentId } = enrollmentStudentSchema.parse(payload);
+    return { success: true, data: getDatabase().prepare(
+      `SELECT e.*, c.name AS class_name, ay.year AS academic_year FROM enrollments e
+       JOIN classes c ON c.id = e.class_id JOIN academic_years ay ON ay.id = e.academic_year_id
+       WHERE e.student_id = ? ORDER BY e.created_at DESC`
+    ).all(studentId) };
+  }));
+
+  ipcMain.handle('ipc:enrollments:create', safeHandler((event, payload: unknown) => {
+    requireRole(event, ['admin', 'secretaire']);
+    const data = enrollmentCreateSchema.parse(payload);
+    const db = getDatabase();
+    const id = uuidv4();
+    const transaction = db.transaction(() => {
+      db.prepare(
+        `INSERT INTO enrollments (id, student_id, class_id, academic_year_id, enrollment_date, type, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'active', datetime('now'))`
+      ).run(id, data.studentId, data.classId, data.academicYearId, data.enrollmentDate, data.type);
+      db.prepare(`UPDATE students SET class_id = ?, updated_at = datetime('now') WHERE id = ?`).run(data.classId, data.studentId);
+    });
+    transaction();
+    return { success: true, data: { id } };
+  }));
+
+  ipcMain.handle('ipc:enrollments:withdraw', safeHandler((event, payload: unknown) => {
+    requireRole(event, ['admin', 'secretaire']);
+    const { id } = enrollmentIdSchema.parse(payload);
+    getDatabase().prepare(`UPDATE enrollments SET status = 'withdrawn' WHERE id = ?`).run(id);
+    return { success: true };
+  }));
+
   ipcMain.handle('enrollment:create', safeHandler((_event, data: Record<string, unknown>) => {
     const db = getDatabase();
     const id = uuidv4();
@@ -638,6 +1130,59 @@ export function registerAllHandlers(): void {
   // ========================================================================
   // Grade
   // ========================================================================
+
+  ipcMain.handle('ipc:grades:bootstrap', safeHandler((event, payload: unknown) => {
+    requireRole(event, ['admin', 'enseignant']);
+    emptyPayloadSchema.parse(payload);
+    const db = getDatabase();
+    return { success: true, data: {
+      classes: db.prepare(`SELECT id, name FROM classes ORDER BY name`).all(),
+      periods: db.prepare(`SELECT gp.id, gp.name FROM grade_periods gp JOIN academic_years ay ON ay.id = gp.academic_year_id WHERE ay.is_current = 1 ORDER BY gp.order_num`).all(),
+    } };
+  }));
+
+  ipcMain.handle('ipc:grades:subjects-by-class', safeHandler((event, payload: unknown) => {
+    requireRole(event, ['admin', 'enseignant']);
+    const { classId } = gradeClassSchema.parse(payload);
+    return { success: true, data: getDatabase().prepare(`SELECT id, name, coefficient FROM subjects WHERE class_id = ? ORDER BY name`).all(classId) };
+  }));
+
+  ipcMain.handle('ipc:grades:students-by-class', safeHandler((event, payload: unknown) => {
+    requireRole(event, ['admin', 'enseignant']);
+    const { classId } = gradeClassSchema.parse(payload);
+    return { success: true, data: getDatabase().prepare(
+      `SELECT id AS student_id, last_name || ' ' || first_name AS name, matricule FROM students WHERE class_id = ? AND status = 'active' ORDER BY last_name, first_name`
+    ).all(classId) };
+  }));
+
+  ipcMain.handle('ipc:grades:list', safeHandler((event, payload: unknown) => {
+    requireRole(event, ['admin', 'enseignant']);
+    const data = gradeQuerySchema.parse(payload);
+    return { success: true, data: getDatabase().prepare(
+      `SELECT g.*, s.first_name, s.last_name, s.matricule FROM grades g JOIN students s ON s.id = g.student_id
+       WHERE s.class_id = ? AND g.subject_id = ? AND g.period_id = ? ORDER BY s.last_name, s.first_name`
+    ).all(data.classId, data.subjectId, data.periodId) };
+  }));
+
+  ipcMain.handle('ipc:grades:create', safeHandler((event, payload: unknown) => {
+    requireRole(event, ['admin', 'enseignant']);
+    const data = gradeCreateSchema.parse(payload);
+    const id = uuidv4();
+    getDatabase().prepare(
+      `INSERT INTO grades (id, student_id, subject_id, period_id, value, coefficient, observation, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`
+    ).run(id, data.studentId, data.subjectId, data.periodId, data.value, data.coefficient ?? null, data.observation ?? null);
+    return { success: true, data: { id } };
+  }));
+
+  ipcMain.handle('ipc:grades:update', safeHandler((event, payload: unknown) => {
+    requireRole(event, ['admin', 'enseignant']);
+    const data = gradeUpdateSchema.parse(payload);
+    getDatabase().prepare(`UPDATE grades SET value = ?, coefficient = ?, observation = ?, updated_at = datetime('now') WHERE id = ?`).run(
+      data.value, data.coefficient ?? null, data.observation ?? null, data.id
+    );
+    return { success: true };
+  }));
 
   ipcMain.handle('grade:create', safeHandler((_event, data: Record<string, unknown>) => {
     const db = getDatabase();
@@ -703,6 +1248,25 @@ export function registerAllHandlers(): void {
   // Attendance
   // ========================================================================
 
+  ipcMain.handle('ipc:attendance:delete', safeHandler((event, payload: unknown) => {
+    requireRole(event, ['admin', 'enseignant', 'surveillant']);
+    const { id } = attendanceDeleteSchema.parse(payload);
+    getDatabase().prepare(`DELETE FROM attendance WHERE id = ?`).run(id);
+    return { success: true };
+  }));
+
+  ipcMain.handle('ipc:attendance:quick-list', safeHandler((event, payload: unknown) => {
+    requireRole(event, ['admin', 'enseignant', 'surveillant']);
+    const data = attendanceQuickSchema.parse(payload);
+    const rows = getDatabase().prepare(
+      `SELECT s.id, s.last_name || ' ' || s.first_name AS name,
+       COALESCE(a.status, 'present') AS status, COALESCE(a.time_slot, 'Matin (07h-12h)') AS time_slot
+       FROM students s LEFT JOIN attendance a ON a.student_id = s.id AND a.date = ?
+       WHERE s.class_id = ? AND s.status = 'active' ORDER BY s.last_name, s.first_name`
+    ).all(data.date, data.classId);
+    return { success: true, data: rows };
+  }));
+
   ipcMain.handle('attendance:create', safeHandler((_event, data: Record<string, unknown>) => {
     const db = getDatabase();
     const id = uuidv4();
@@ -756,6 +1320,13 @@ export function registerAllHandlers(): void {
   // ========================================================================
   // Payment
   // ========================================================================
+
+  ipcMain.handle('ipc:payments:delete', safeHandler((event, payload: unknown) => {
+    requireRole(event, ['admin', 'comptable']);
+    const { id } = idPayloadSchema.parse(payload);
+    getDatabase().prepare(`DELETE FROM payments WHERE id = ?`).run(id);
+    return { success: true };
+  }));
 
   ipcMain.handle('payment:create', safeHandler((_event, data: Record<string, unknown>) => {
     const db = getDatabase();
@@ -842,186 +1413,6 @@ export function registerAllHandlers(): void {
     ).get(schoolId);
     return { success: true, data: row };
   }));
-
-  // ========================================================================
-  // Email verification
-  // ========================================================================
-
-  const handleCreateOrResendOtp = async (userId: string) => {
-    const db = getDatabase();
-    if (!userId || typeof userId !== 'string') {
-      return { success: false, error: 'Identifiant utilisateur invalide.' };
-    }
-
-    const user = db.prepare(
-      `SELECT id, email, full_name, is_email_verified FROM users WHERE id = ?`
-    ).get(userId.trim()) as {
-      id: string;
-      email: string;
-      full_name: string;
-      is_email_verified: number;
-    } | undefined;
-
-    if (!user) {
-      return { success: false, error: 'Utilisateur introuvable.' };
-    }
-
-    if (user.is_email_verified === 1) {
-      return { success: false, error: 'Cette adresse e-mail est déjà vérifiée.' };
-    }
-
-    // Rate limiting: Maximum 1 nouvel OTP par minute pour cette adresse / utilisateur
-    const recent = db.prepare(
-      `SELECT created_at FROM email_verifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 1`
-    ).get(user.id) as { created_at: string } | undefined;
-
-    if (recent) {
-      const elapsedMs = Date.now() - new Date(recent.created_at).getTime();
-      if (elapsedMs < 60000) {
-        const remainingSec = Math.ceil((60000 - elapsedMs) / 1000);
-        return {
-          success: false,
-          error: `Veuillez patienter ${remainingSec} seconde(s) avant de demander un nouveau code.`,
-          retryAfter: remainingSec,
-        };
-      }
-    }
-
-    const id = uuidv4();
-    const code = generateVerificationCode(); // 6 digits (100000-999999)
-    const hashedCode = hashVerificationCode(code); // SHA-256 hash
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString(); // 10 minutes validity
-
-    // Invalidate any previous unused OTP codes for this user
-    db.prepare(`UPDATE email_verifications SET used = 1 WHERE user_id = ? AND used = 0`).run(user.id);
-
-    // Insert new OTP record with only the SHA-256 hash (never plaintext)
-    db.prepare(
-      `INSERT INTO email_verifications (id, user_id, code, expires_at, used, attempts, created_at)
-       VALUES (?, ?, ?, ?, 0, 0, datetime('now'))`
-    ).run(id, user.id, hashedCode, expiresAt);
-
-    // Send verification email via Resend API
-    const emailResult = await sendVerificationEmail({
-      to: user.email,
-      code,
-      recipientName: user.full_name,
-    });
-
-    const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged;
-    const exposeDevOtp = isDev && process.env.DEV_MODE_EXPOSE_OTP === 'true';
-
-    if (exposeDevOtp) {
-      console.log(`[Auth DEV] 🔑 Code OTP généré pour <${user.email}> : ${code}`);
-    }
-
-    return {
-      success: true,
-      data: {
-        id,
-        emailSent: emailResult.success,
-        emailError: emailResult.success ? undefined : emailResult.error,
-        expires_at: expiresAt,
-        devOtpCode: exposeDevOtp ? code : undefined,
-      },
-    };
-  };
-
-  ipcMain.handle('email-verification:create', safeHandler(async (_event, userId: string) => {
-    return handleCreateOrResendOtp(userId);
-  }));
-
-  ipcMain.handle('email-verification:resend', safeHandler(async (_event, userId: string) => {
-    return handleCreateOrResendOtp(userId);
-  }));
-
-  ipcMain.handle('email-verification:verify', safeHandler(
-    (_event, userId: string, candidateCode: string) => {
-      const db = getDatabase();
-      if (!userId || typeof userId !== 'string' || !candidateCode || typeof candidateCode !== 'string') {
-        return { success: false, error: 'Paramètres manquants ou invalides.' };
-      }
-
-      const cleanCode = candidateCode.trim();
-      if (!/^\d{6}$/.test(cleanCode)) {
-        return { success: false, error: 'Le code de vérification doit être composé de 6 chiffres.' };
-      }
-
-      const row = db.prepare(
-        `SELECT * FROM email_verifications
-         WHERE user_id = ? AND used = 0
-         ORDER BY created_at DESC LIMIT 1`
-      ).get(userId.trim()) as {
-        id: string;
-        attempts: number;
-        expires_at: string;
-        used: number;
-        code: string;
-      } | undefined;
-
-      if (!row) {
-        return {
-          success: false,
-          error: 'Aucun code de vérification en attente. Veuillez demander un nouveau code.',
-        };
-      }
-
-      // Check if expired (10 minutes)
-      if (new Date(row.expires_at).getTime() < Date.now()) {
-        db.prepare(`UPDATE email_verifications SET used = 1 WHERE id = ?`).run(row.id);
-        return {
-          success: false,
-          error: 'Le code de vérification a expiré (durée de validité : 10 minutes). Veuillez demander un nouveau code.',
-        };
-      }
-
-      // Check max attempts (5 maximum)
-      if (row.attempts >= 5) {
-        db.prepare(`UPDATE email_verifications SET used = 1 WHERE id = ?`).run(row.id);
-        return {
-          success: false,
-          error: 'Trop de tentatives échouées (5/5). Ce code est invalidé. Veuillez demander un nouveau code.',
-        };
-      }
-
-      // Validate code (SHA-256 timing-safe comparison)
-      const isValid = verifyVerificationCode(cleanCode, row.code);
-      if (!isValid) {
-        const nextAttempts = row.attempts + 1;
-        const remaining = Math.max(0, 5 - nextAttempts);
-
-        if (remaining === 0) {
-          db.prepare(`UPDATE email_verifications SET attempts = ?, used = 1 WHERE id = ?`).run(nextAttempts, row.id);
-          return {
-            success: false,
-            error: 'Code incorrect. Nombre maximal de tentatives atteint (5/5). Veuillez demander un nouveau code.',
-          };
-        } else {
-          db.prepare(`UPDATE email_verifications SET attempts = ? WHERE id = ?`).run(nextAttempts, row.id);
-          return {
-            success: false,
-            error: `Code incorrect. ${remaining} tentative(s) restante(s).`,
-          };
-        }
-      }
-
-      // Success – mark code as used
-      db.prepare(`UPDATE email_verifications SET used = 1 WHERE id = ?`).run(row.id);
-
-      // Mark user email as verified in SQLite
-      db.prepare(
-        `UPDATE users SET is_email_verified = 1, updated_at = datetime('now') WHERE id = ?`
-      ).run(userId.trim());
-
-      // Audit log entry
-      db.prepare(
-        `INSERT INTO audit_logs (id, user_id, action, module, details, created_at)
-         VALUES (?, ?, 'EMAIL_VERIFIED', 'AUTH', 'Email utilisateur validé avec succès par OTP', datetime('now'))`
-      ).run(uuidv4(), userId.trim());
-
-      return { success: true };
-    },
-  ));
 
   // ========================================================================
   // Audit
@@ -1225,26 +1616,39 @@ export function registerAllHandlers(): void {
     return { success: true };
   }));
 
-  ipcMain.handle('subject:batch-create', safeHandler((_event, subjects: Array<Record<string, unknown>>) => {
+  ipcMain.handle('subject:batch-create', safeHandler((_event, payload: unknown) => {
     const db = getDatabase();
+    const list = Array.isArray(payload)
+      ? payload
+      : (payload && typeof payload === 'object' && 'subjects' in payload && Array.isArray((payload as any).subjects))
+      ? (payload as any).subjects
+      : [];
+
+    const checkStmt = db.prepare(`SELECT id FROM subjects WHERE class_id = ? AND LOWER(name) = LOWER(?) LIMIT 1`);
     const insertStmt = db.prepare(
       `INSERT INTO subjects (id, name, coefficient, class_id, teacher_id)
        VALUES (?, ?, ?, ?, ?)`
     );
 
-    const transaction = db.transaction((list: Array<Record<string, unknown>>) => {
-      for (const item of list) {
+    const transaction = db.transaction((items: Array<Record<string, unknown>>) => {
+      for (const item of items) {
+        if (!item.name || !item.class_id) continue;
+        const nameStr = String(item.name).trim();
+        const classIdStr = String(item.class_id);
+        const exists = checkStmt.get(classIdStr, nameStr.toLowerCase());
+        if (exists) continue;
+
         insertStmt.run(
           uuidv4(),
-          item.name,
+          nameStr,
           Number(item.coefficient) || 1,
-          item.class_id,
-          item.teacher_id ?? null,
+          classIdStr,
+          item.teacher_id ? String(item.teacher_id) : null,
         );
       }
     });
 
-    transaction(subjects);
+    transaction(list);
     return { success: true };
   }));
 
@@ -1705,4 +2109,9 @@ export function registerAllHandlers(): void {
       },
     };
   }));
+
+  // ── App version ────────────────────────────────────────────────────────────
+  ipcMain.handle('app:get-version', () => {
+    return { success: true, data: app.getVersion() };
+  });
 }

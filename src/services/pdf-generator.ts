@@ -1,9 +1,10 @@
 import { jsPDF } from 'jspdf';
 import QRCode from 'qrcode';
+import { Buffer } from 'buffer';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
-export type BulletinModel = 'officiel' | 'moderne' | 'detaille';
+export type BulletinModel = 'officiel' | 'moderne' | 'detaille' | 'tchad';
 
 export interface BulletinGrade {
   subject: string;
@@ -14,6 +15,42 @@ export interface BulletinGrade {
   maxGrade?: number;
   observation: string;
   teacherName?: string;
+  /** Moyenne des devoirs (colonne « Moy. Dev. » du modèle Tchad). */
+  devValue?: number;
+  /** Moyenne de la composition (colonne « Moy. Comp. » du modèle Tchad). */
+  compValue?: number;
+}
+
+export interface BulletinSubjectGroup {
+  label: string;
+  subjects: string[];
+}
+
+export interface TchadBulletinCustomization {
+  /** Lignes d'en-tête officiel (République, Ministère, Délégation, Inspection…). */
+  headerLines?: string[];
+  /** Gabarit du titre, ex: « Bulletin de notes du {period} ». */
+  titleTemplate?: string;
+  signatureTitle?: string;
+  signatureName?: string;
+  signaturePlace?: string;
+  /** Regroupements de matières (Moyenne littéraire, scientifique…). */
+  groups?: BulletinSubjectGroup[];
+}
+
+export interface BulletinAnnualResult {
+  t1?: number;
+  t2?: number;
+  annual?: number;
+  annualRank?: number;
+  decision?: string;
+}
+
+export interface BulletinDistinctions {
+  honneur?: boolean;
+  felicitation?: boolean;
+  encouragement?: boolean;
+  blame?: boolean;
 }
 
 export interface BulletinData {
@@ -43,6 +80,12 @@ export interface BulletinData {
   absencesCount?: number;
   conduct?: string;
   model?: BulletinModel;
+  /** Modèle Tchad : lieu + date d'édition (ex: « N'Djamena le 18-06-2026 »). */
+  issueDate?: string;
+  absencesDays?: number;
+  annual?: BulletinAnnualResult;
+  distinctions?: BulletinDistinctions;
+  customization?: TchadBulletinCustomization;
 }
 
 export interface PaymentReceiptData {
@@ -108,6 +151,23 @@ function setFillColorHex(doc: jsPDF, hex: string): void {
   doc.setFillColor(r, g, b);
 }
 
+function safeAddImage(
+  doc: jsPDF,
+  imageData: string | undefined | null,
+  format: string,
+  x: number,
+  y: number,
+  w: number,
+  h: number
+): void {
+  if (!imageData || typeof imageData !== 'string' || !imageData.trim()) return;
+  try {
+    doc.addImage(imageData.trim(), format, x, y, w, h);
+  } catch (err) {
+    console.warn('[PDF Generator] Could not render image:', err);
+  }
+}
+
 function ordinalFrench(n: number): string {
   if (n === 1) return '1er';
   return `${n}e`;
@@ -134,9 +194,342 @@ export async function drawBulletinOnDoc(
     await drawModerneBulletin(doc, data);
   } else if (model === 'detaille') {
     await drawDetailleBulletin(doc, data);
+  } else if (model === 'tchad') {
+    await drawTchadBulletin(doc, data);
   } else {
     await drawOfficielBulletin(doc, data);
   }
+}
+
+// ── 4. MODÈLE TCHAD (Bulletin officiel national, personnalisable) ───────────
+
+const TCHAD_DEFAULT_HEADER_LINES = [
+  "RÉPUBLIQUE DU TCHAD",
+  'Unité - Travail - Progrès',
+  "Ministère de l'Education Nationale et de la Promotion civique",
+  "Délégation Régionale de l'Education Nationale",
+  "Inspection Départementale de l'Education Nationale et de la Promotion Civique",
+];
+
+const TCHAD_DEFAULT_GROUPS: BulletinSubjectGroup[] = [
+  { label: 'Moyenne litteraire', subjects: ['Français', 'Histoire', 'Géographie', 'Philosophie', 'Anglais', 'Arabe'] },
+  { label: 'Moyenne Scientifique', subjects: ['Mathématiques', 'Maths', 'Physique', 'Physique-chimie', 'SVT'] },
+  { label: 'Moyenne complementaire', subjects: ['EPS', 'Conduite', 'Informatique'] },
+];
+
+function tchadAppreciation(avg: number): string {
+  if (avg >= 16) return 'Très bien';
+  if (avg >= 14) return 'Bien';
+  if (avg >= 12) return 'Assez bien';
+  if (avg >= 10) return 'Passable';
+  if (avg >= 8) return 'Insuffisant';
+  return 'Très insuffisant';
+}
+
+function matchTchadGroup(subject: string, groups: BulletinSubjectGroup[]): BulletinSubjectGroup | null {
+  const norm = (s: string) => s.toLowerCase().replace(/[^a-zà-ÿ]/g, '');
+  const nSubject = norm(subject);
+  for (const group of groups) {
+    for (const name of group.subjects) {
+      const nName = norm(name);
+      if (nSubject === nName || nSubject.includes(nName) || nName.includes(nSubject)) {
+        return group;
+      }
+    }
+  }
+  return null;
+}
+
+async function drawTchadBulletin(doc: jsPDF, data: BulletinData): Promise<void> {
+  const custom = data.customization ?? {};
+  const headerLines = custom.headerLines?.length ? custom.headerLines : TCHAD_DEFAULT_HEADER_LINES;
+  const groups = custom.groups?.length ? custom.groups : TCHAD_DEFAULT_GROUPS;
+  const titleTemplate = custom.titleTemplate || 'Bulletin de notes du {period}';
+  const signatureTitle = custom.signatureTitle || 'Le Proviseur';
+  const signatureName = custom.signatureName || '';
+  const signaturePlace = custom.signaturePlace || data.school.address?.split(',')[0] || "N'Djamena";
+
+  const M = 12;                 // marge
+  const W = PAGE_W - 2 * M;     // largeur utile
+  let y = 12;
+
+  // Cadre extérieur englobant tout le bulletin
+  doc.setDrawColor(60, 60, 60);
+  doc.setLineWidth(0.4);
+  const frameTop = y;
+  const frameBottom = 285;
+  doc.rect(M, frameTop, W, frameBottom - frameTop, 'S');
+
+  y += 6;
+
+  // ── En-tête officiel : lignes à gauche, logo à droite du texte ──
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  setTextColorHex(doc, '#111111');
+  const headerLineH = 4.2;
+  headerLines.slice(0, 6).forEach((line, i) => {
+    if (i === 0) doc.setFont('helvetica', 'bold');
+    else doc.setFont('helvetica', 'normal');
+    doc.text(line, M + 3, y + i * headerLineH, { maxWidth: W * 0.62 });
+  });
+  const headerH = Math.max(headerLines.length * headerLineH, 4);
+
+  // Logo de l'établissement (cachet rond à droite dans le modèle d'origine)
+  if (data.school.logo) {
+    try {
+      doc.addImage(data.school.logo, 'PNG', M + 105, y - 3, 20, 20);
+    } catch { /* skip */ }
+  }
+
+  y += headerH + 3;
+
+  // Nom de l'établissement
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(14);
+  setTextColorHex(doc, '#111111');
+  doc.text(data.school.name, M + 6, y + 4);
+  y += 10;
+
+  // ── Titre du bulletin (encadré double) ──
+  const titleText = titleTemplate.replace('{period}', data.period);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(13);
+  const titleW = doc.getTextWidth(titleText) + 12;
+  const titleX = PAGE_W / 2 - titleW / 2;
+  setDrawColorHex(doc, '#111111');
+  doc.setLineWidth(0.5);
+  doc.rect(titleX, y, titleW, 9, 'S');
+  doc.setLineWidth(0.2);
+  doc.rect(titleX + 0.8, y + 0.8, titleW - 1.6, 9 - 1.6, 'S');
+  setTextColorHex(doc, '#111111');
+  doc.text(titleText, PAGE_W / 2, y + 6.3, { align: 'center' });
+  y += 14;
+
+  // ── Informations élève ──
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.5);
+  setTextColorHex(doc, '#111111');
+  doc.setFont('helvetica', 'bold');
+  doc.text('Nom et prénoms:', M + 3, y);
+  doc.setFont('helvetica', 'normal');
+  doc.text(`${data.student.lastName.toUpperCase()} ${data.student.firstName}`.trim(), M + 38, y);
+  y += 5.5;
+
+  doc.setFont('helvetica', 'bold');
+  doc.text('Classe:', M + 3, y);
+  doc.setFont('helvetica', 'normal');
+  doc.text(data.student.class, M + 13, y);
+  doc.setFont('helvetica', 'bold');
+  doc.text('Année Scolaire:', M + 60, y);
+  doc.setFont('helvetica', 'normal');
+  doc.text(data.academicYear.replace('-', '/'), M + 82, y);
+  doc.setFont('helvetica', 'bold');
+  doc.text('Matricule:', M + 120, y);
+  doc.setFont('helvetica', 'normal');
+  doc.text(data.student.matricule, M + 137, y);
+  y += 4;
+
+  // ── Tableau des notes ──
+  const colW = [58, 17, 17, 19, 14, 21, 44]; // Discipline, Moy.Dev, Moy.Comp, Moy.Gen, Coeff, Moy.Coef, Appréciations
+  const rowH = 5.6;
+  const tableX = M + 3;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  setTextColorHex(doc, '#111111');
+  doc.setDrawColor(80, 80, 80);
+  doc.setLineWidth(0.3);
+
+  // En-tête du tableau
+  doc.rect(tableX, y, W - 6, rowH + 2, 'S');
+  const headX: number[] = [];
+  let acc = tableX;
+  for (const w of colW) { headX.push(acc); acc += w; }
+  doc.setFontSize(7.5);
+  doc.text('Discipline Enseignées', headX[0] + 2, y + 5);
+  doc.text('Moy. Dev.', headX[1] + colW[1] / 2, y + 3.2, { align: 'center' });
+  doc.text('Moy.', headX[2] + colW[2] / 2, y + 3.2, { align: 'center' });
+  doc.text('Comp.', headX[2] + colW[2] / 2, y + 6.2, { align: 'center' });
+  doc.text('Moy. Gen.', headX[3] + colW[3] / 2, y + 3.2, { align: 'center' });
+  doc.text('Coeff.', headX[4] + colW[4] / 2, y + 3.2, { align: 'center' });
+  doc.text('Moy. Coef.', headX[5] + colW[5] / 2, y + 3.2, { align: 'center' });
+  doc.text('Appréciations', headX[6] + colW[6] / 2, y + 3.2, { align: 'center' });
+  doc.rect(tableX, y + rowH + 2, W - 6, 2.5, 'S');
+  y += rowH + 4.5;
+
+  let totalCoeff = 0;
+  let totalPoints = 0;
+  const fmt1 = (n: number): string => n.toFixed(2);
+  const fmtCoeff = (c: number): string => (Number.isInteger(c) ? String(c) : c.toFixed(1));
+
+  const drawGradeRow = (g: BulletinGrade, gradeIdx: number): void => {
+    const points = g.value * g.coefficient;
+    totalCoeff += g.coefficient;
+    totalPoints += points;
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    setTextColorHex(doc, '#111111');
+
+    doc.rect(tableX, y, W - 6, rowH, 'S');
+    doc.text(g.subject, headX[0] + 2, y + 4);
+    doc.text(fmt1(g.devValue ?? g.value), headX[1] + colW[1] / 2, y + 4, { align: 'center' });
+    doc.text(fmt1(g.compValue ?? g.value), headX[2] + colW[2] / 2, y + 4, { align: 'center' });
+    doc.text((g.value).toFixed(2), headX[3] + colW[3] / 2, y + 4, { align: 'center' });
+    doc.text(fmtCoeff(g.coefficient), headX[4] + colW[4] / 2, y + 4, { align: 'center' });
+    doc.text(points.toFixed(2), headX[5] + colW[5] / 2, y + 4, { align: 'center' });
+    doc.text(g.observation || tchadAppreciation(g.value), headX[6] + colW[6] / 2, y + 4, { align: 'center' });
+    y += rowH;
+    void gradeIdx;
+  };
+
+  // Lignes matières + sous-totaux de groupes (Moyenne littéraire / scientifique…)
+  const drawnGroups = new Set<string>();
+  let currentGroup: BulletinSubjectGroup | null = null;
+  let groupSum = 0;
+  let groupCoeff = 0;
+
+  const flushGroup = (): void => {
+    if (!currentGroup || groupCoeff === 0) {
+      currentGroup = null; groupSum = 0; groupCoeff = 0;
+      return;
+    }
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    setTextColorHex(doc, '#111111');
+    doc.rect(tableX, y, W - 6, rowH, 'S');
+    doc.text(currentGroup.label, tableX + (W - 6) / 2 - 10, y + 4, { align: 'center' });
+    doc.text((groupSum / groupCoeff).toFixed(2), headX[5] + colW[5] / 2, y + 4, { align: 'center' });
+    y += rowH;
+    drawnGroups.add(currentGroup.label);
+    currentGroup = null; groupSum = 0; groupCoeff = 0;
+  };
+
+  data.grades.forEach((g) => {
+    const group = matchTchadGroup(g.subject, groups);
+    if (group && drawnGroups.has(group.label)) {
+      drawGradeRow(g, 0);
+      return;
+    }
+    if (!group || (currentGroup && group.label !== currentGroup.label)) {
+      flushGroup();
+    }
+    if (group && !currentGroup) currentGroup = group;
+    if (group) { groupSum += g.value * g.coefficient; groupCoeff += g.coefficient; }
+    drawGradeRow(g, 0);
+  });
+  flushGroup();
+
+  const overallAvg = totalCoeff > 0 ? totalPoints / totalCoeff : 0;
+
+  // Ligne Total
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  setTextColorHex(doc, '#111111');
+  doc.rect(tableX, y, W - 6, rowH, 'S');
+  doc.text('Total', tableX + (W - 6) / 2 - 20, y + 4, { align: 'center' });
+  doc.text(String(totalCoeff), headX[4] + colW[4] / 2, y + 4, { align: 'center' });
+  doc.text(totalPoints.toFixed(2), headX[5] + colW[5] / 2, y + 4, { align: 'center' });
+  y += rowH + 2;
+
+  // ── Bloc résultats : Résultat trimestriel / Distinctions / Travail annuel ──
+  const blockTop = y;
+  const blockH = 26;
+  const col1W = 62;
+  const col2W = 62;
+  const col3W = W - 6 - col1W - col2W;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  setTextColorHex(doc, '#111111');
+
+  // Colonne 1 — Résultat trimestriel
+  doc.rect(tableX, blockTop, col1W, blockH, 'S');
+  doc.text('Résultat trimestriel', tableX + 2, blockTop + 4.5);
+  doc.setLineWidth(0.25);
+  doc.line(tableX + 1, blockTop + 5.6, tableX + col1W - 1, blockTop + 5.6);
+  doc.setLineWidth(0.3);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.8);
+  doc.text(`Moyenne trimestrielle: ${overallAvg.toFixed(2)}/20`, tableX + 2, blockTop + 10);
+  doc.text(`Rang: ${ordinalFrench(data.rank)} / ${data.totalStudents} élèves`, tableX + 2, blockTop + 14.5);
+  if (data.annual?.annualRank) {
+    doc.text(`Rang Annuel: ${ordinalFrench(data.annual.annualRank)} / ${data.totalStudents} élèves`, tableX + 2, blockTop + 19);
+  }
+  doc.text(`Nombre d'absence/Trimestre: ${data.absencesDays ?? 0} Jours.`, tableX + 2, blockTop + 23.5);
+
+  // Colonne 2 — Distinctions
+  const col2X = tableX + col1W;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.rect(col2X, blockTop, col2W, blockH, 'S');
+  doc.text('Distinctions', col2X + 2, blockTop + 4.5);
+  doc.setLineWidth(0.25);
+  doc.line(col2X + 1, blockTop + 5.6, col2X + col2W - 1, blockTop + 5.6);
+  doc.setLineWidth(0.3);
+  const dist = data.distinctions ?? {};
+  const distRows: Array<[string, boolean | undefined]> = [
+    ["Tableau d'honneur:", dist.honneur],
+    ['Félicitation:', dist.felicitation],
+    ['Encouragement:', dist.encouragement],
+    ['Blâme de travail:', dist.blame],
+  ];
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.8);
+  distRows.forEach(([label, flag], i) => {
+    doc.text(label, col2X + 2, blockTop + 10 + i * 4.5);
+    if (flag) doc.text('V.', col2X + col2W - 8, blockTop + 10 + i * 4.5);
+  });
+
+  // Colonne 3 — Travail annuel
+  const col3X = tableX + col1W + col2W;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.rect(col3X, blockTop, col3W, blockH, 'S');
+  doc.text('Travail Annuel', col3X + 2, blockTop + 4.5);
+  doc.setLineWidth(0.25);
+  doc.line(col3X + 1, blockTop + 5.6, col3X + col3W - 1, blockTop + 5.6);
+  doc.setLineWidth(0.3);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.8);
+  if (data.annual?.t1 !== undefined) doc.text(`Moyenne du Trimestre1:  ${data.annual.t1.toFixed(2)}/20`, col3X + 2, blockTop + 10);
+  if (data.annual?.t2 !== undefined) doc.text(`Moyenne du Trimestre2:  ${data.annual.t2.toFixed(2)}/20`, col3X + 2, blockTop + 14.5);
+  if (data.annual?.annual !== undefined) doc.text(`Moyenne Annuel:  ${data.annual.annual.toFixed(2)}/20`, col3X + 2, blockTop + 19);
+  doc.text(`Décision Final: ${data.annual?.decision ?? ''}`, col3X + 2, blockTop + 23.5);
+
+  y = blockTop + blockH + 8;
+
+  // ── Lieu, date, signature et cachet ──
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(10);
+  setTextColorHex(doc, '#111111');
+  const dateText = data.issueDate || '';
+  doc.text(signaturePlace ? `${signaturePlace} le ${dateText}`.trim() : dateText, PAGE_W - M - 10, y, { align: 'right' });
+
+  y += 10;
+  const signX = PAGE_W / 2 - 5;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.text(signatureTitle, signX, y, { align: 'center' });
+  doc.setLineWidth(0.3);
+  doc.line(signX - 18, y + 1.5, signX + 18, y + 1.5);
+
+  if (data.school.stamp) {
+    try {
+      doc.addImage(data.school.stamp, 'PNG', signX + 12, y + 2, 24, 24);
+    } catch { /* skip */ }
+  }
+
+  if (signatureName) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(10);
+    doc.text(signatureName, signX, y + 16, { align: 'center' });
+  }
+}
+
+function fmt1(n: number | undefined): string {
+  if (n === undefined || n === null || isNaN(n)) return '-';
+  return Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/0$/, '');
 }
 
 // ── 1. MODÈLE OFFICIEL (Standard Ministère) ─────────────────────────────────

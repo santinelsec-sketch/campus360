@@ -56,7 +56,6 @@ chown app:app private.key
 
 import crypto from 'crypto';
 
-interface CreateLicenseRequest {
   establishmentId: string;
   establishmentName: string;
   ownerEmail: string;
@@ -267,27 +266,11 @@ function getPlanDuration(planId: string): number {
   return { starter: 365, professional: 365, enterprise: 365 }[planId] || 365;
 }
 
-async function sendLicenseEmail(
-  email: string,
-  licenseFile: { license: License; signature: string }
-) {
-  const transporter = nodemailer.createTransport({
-    host: process.env.SMTP_HOST,
-    port: parseInt(process.env.SMTP_PORT!),
-    auth: {
-      user: process.env.SMTP_USER,
-      pass: process.env.SMTP_PASS,
-    },
-  });
+// Email delivery is handled by the official Campus360 site.
+// The desktop client does not send license or verification email.
+/*
+async function sendLicenseEmail(email: string, licenseFile: { license: License; signature: string }) {
 
-  const licenseJson = JSON.stringify(licenseFile, null, 2);
-
-  await transporter.sendMail({
-    from: 'noreply@campus360.com',
-    to: email,
-    subject: '🎉 Votre licence Campus360 est prête!',
-    html: `
-      <h1>Bienvenue sur Campus360!</h1>
       <p>Votre abonnement a été activé avec succès.</p>
       <p><strong>Établissement:</strong> ${licenseFile.license.establishmentName}</p>
       <p><strong>Plan:</strong> ${licenseFile.license.planName}</p>
@@ -425,12 +408,6 @@ CAMPUS360_PRIVATE_KEY=-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY----
 STRIPE_SECRET_KEY=sk_live_51234567890...
 STRIPE_PUBLIC_KEY=pk_live_51234567890...
 STRIPE_WEBHOOK_SECRET=whsec_1234567890...
-
-# Email
-SMTP_HOST=smtp.gmail.com
-SMTP_PORT=587
-SMTP_USER=noreply@campus360.com
-SMTP_PASS=****
 
 # BD
 DATABASE_URL=postgresql://user:pass@localhost:5432/campus360

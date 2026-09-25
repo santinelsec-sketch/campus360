@@ -1,9 +1,36 @@
 import { jsPDF } from 'jspdf';
 import QRCode from 'qrcode';
+import { Buffer } from 'buffer';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
-export type CardModel = 'moderne' | 'classique' | 'elegant';
+export type CardModel = 'moderne' | 'classique' | 'elegant' | 'identite';
+
+export interface IdentiteCardCustomization {
+  /** Nom de l'établissement en français (en-tête recto). */
+  headerFr?: string;
+  /** Nom de l'établissement en arabe (en-tête recto, optionnel). */
+  headerAr?: string;
+  cardTitle?: string;
+  /** Type d'établissement affiché au verso (Collège / Lycée…). */
+  schoolTypeLabel?: string;
+  /** Adresse affichée au verso, ex: « sis au Quartier Diguel Centre ». */
+  quartier?: string;
+  bp?: string;
+  directorTitle?: string;
+  directorPhones?: string;
+  validityFr?: string;
+  validityAr?: string;
+  showFlag?: boolean;
+  colors?: {
+    /** Fond de la carte (bleu clair par défaut). */
+    background?: string;
+    /** Couleur des valeursaccentuées (classe, matricule…). */
+    accent?: string;
+    /** Couleur du titre « CARTE D'IDENTITÉ SCOLAIRE ». */
+    title?: string;
+  };
+}
 
 export interface CardData {
   school: {
@@ -24,6 +51,11 @@ export interface CardData {
   };
   academicYear: string;
   model?: CardModel;
+  /** Modèle « Carte d'Identité Scolaire » : champs supplémentaires. */
+  placeOfBirth?: string;
+  guardianRelationship?: string;
+  guardianPhone?: string;
+  customization?: IdentiteCardCustomization;
 }
 
 // ── Constants (credit card size: ISO/IEC 7810 ID-1) ─────────────────────────
@@ -70,9 +102,292 @@ export async function drawCardOnDoc(
     drawClassicCard(doc, data, ox, oy, qrDataUrl);
   } else if (model === 'elegant') {
     drawElegantCard(doc, data, ox, oy, qrDataUrl);
+  } else if (model === 'identite') {
+    drawIdentiteRecto(doc, data, ox, oy);
   } else {
     drawModernCard(doc, data, ox, oy, qrDataUrl);
   }
+}
+
+// ── 4. MODÈLE « CARTE D'IDENTITÉ SCOLAIRE » (Recto / Verso, personnalisable) ─
+
+interface IdentiteTheme {
+  background: string;
+  accent: string;
+  title: string;
+  wave: string;
+}
+
+function identiteTheme(data: CardData): IdentiteTheme {
+  const c = data.customization?.colors ?? {};
+  return {
+    background: c.background || '#C9E8F5',
+    accent: c.accent || '#1D6FB8',
+    title: c.title || '#D01F26',
+    wave: '#E8F6FC',
+  };
+}
+
+/**
+ * Rend un texte arabe (ou tout texte à modelage complexe) via le canvas du
+ * navigateur — jsPDF ne gère ni l'arabe ni le RTL — et renvoie un PNG dataURL.
+ */
+function complexTextToDataUrl(
+  text: string,
+  px: number,
+  color: string,
+  weight: string = 'bold'
+): string | null {
+  if (typeof document === 'undefined' || !text.trim()) return null;
+  try {
+    const canvas = document.createElement('canvas');
+    const measure = canvas.getContext('2d');
+    if (!measure) return null;
+    const font = `${weight} ${px}px Tahoma, "Segoe UI", "Noto Naskh Arabic", Arial, sans-serif`;
+    measure.font = font;
+    const w = Math.ceil(measure.measureText(text).width) + 10;
+    canvas.width = Math.max(w, 4);
+    canvas.height = Math.ceil(px * 1.8);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.font = font;
+    ctx.direction = 'rtl';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = color;
+    ctx.fillText(text, canvas.width / 2, canvas.height / 2);
+    return canvas.toDataURL('image/png');
+  } catch {
+    return null;
+  }
+}
+
+/** Fond bleu clair avec vagues claires, commun au recto et au verso. */
+function drawIdentiteBackground(doc: jsPDF, ox: number, oy: number, theme: IdentiteTheme): void {
+  doc.setFillColor(theme.background);
+  doc.rect(ox, oy, CARD_W, CARD_H, 'F');
+
+  // Vagues décoratives : grands cercles clairs débordants
+  doc.setFillColor(theme.wave);
+  doc.circle(ox + 68, oy + 60, 26, 'F');
+  doc.circle(ox + 88, oy + 52, 22, 'F');
+  doc.circle(ox - 6, oy + 58, 18, 'F');
+
+  // Bordure noire fine
+  doc.setDrawColor(20, 20, 20);
+  doc.setLineWidth(0.5);
+  doc.rect(ox + 0.4, oy + 0.4, CARD_W - 0.8, CARD_H - 0.8, 'S');
+}
+
+/** Drapeau du Tchad (3 bandes verticales bleu / jaune / rouge). */
+function drawChadFlag(doc: jsPDF, x: number, y: number, w: number, h: number): void {
+  const stripe = w / 3;
+  doc.setFillColor(0, 43, 127);
+  doc.rect(x, y, stripe, h, 'F');
+  doc.setFillColor(254, 203, 0);
+  doc.rect(x + stripe, y, stripe, h, 'F');
+  doc.setFillColor(198, 12, 48);
+  doc.rect(x + 2 * stripe, y, stripe, h, 'F');
+  doc.setDrawColor(20, 20, 20);
+  doc.setLineWidth(0.2);
+  doc.rect(x, y, w, h, 'S');
+}
+
+function drawIdentiteRecto(doc: jsPDF, data: CardData, ox: number, oy: number): void {
+  const theme = identiteTheme(data);
+  const custom = data.customization ?? {};
+  drawIdentiteBackground(doc, ox, oy, theme);
+
+  // ── En-tête : logo + nom FR + nom AR + drapeau ──
+  doc.setFillColor(255, 255, 255);
+  doc.rect(ox + 0.8, oy + 0.8, CARD_W - 1.6, 11.5, 'F');
+
+  if (data.school.logo) {
+    try {
+      doc.addImage(data.school.logo, 'PNG', ox + 2, oy + 1.4, 9, 9);
+    } catch { /* skip */ }
+  }
+
+  const headerFr = custom.headerFr || data.school.name;
+  const headerX = data.school.logo ? ox + 12.5 : ox + 6;
+  const headerW = CARD_W - (data.school.logo ? 26 : 14);
+
+  doc.setTextColor(20, 20, 20);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7);
+  doc.text(headerFr, headerX + headerW / 2, oy + 5, { align: 'center', maxWidth: headerW });
+
+  const headerAr = custom.headerAr;
+  if (headerAr) {
+    const arPng = complexTextToDataUrl(headerAr, 26, '#111111', 'bold');
+    if (arPng) {
+      try {
+        const ratio = 2.6;
+        const w = headerW;
+        const h = Math.min(w / ratio, 4.6);
+        doc.addImage(arPng, 'PNG', headerX + headerW / 2 - w / 2, oy + 7, w, h);
+      } catch { /* skip */ }
+    }
+  }
+
+  if (custom.showFlag !== false) {
+    drawChadFlag(doc, ox + CARD_W - 12.5, oy + 2.2, 9.5, 7.5);
+  }
+
+  // ── Titre encadré rouge ──
+  const title = custom.cardTitle || "CARTE D'IDENTITÉ SCOLAIRE";
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(theme.title);
+  const titleW = doc.getTextWidth(title) + 8;
+  const titleX = ox + (CARD_W - titleW) / 2;
+  doc.setFillColor(255, 255, 255);
+  doc.setDrawColor(20, 20, 20);
+  doc.setLineWidth(0.5);
+  doc.rect(titleX, oy + 13.5, titleW, 6.4, 'FD');
+  doc.text(title, ox + CARD_W / 2, oy + 17.8, { align: 'center' });
+
+  // ── Champs élève (gauche) ──
+  const fields: Array<{ label: string; value: string; color?: [number, number, number] }> = [
+    { label: 'Nom:', value: data.student.lastName.toUpperCase() },
+    { label: 'Prénoms:', value: data.student.firstName },
+    {
+      label: 'Date de Naissance:', value: data.student.dateOfBirth ?? '-',
+      color: [208, 31, 38],
+    },
+    { label: 'lieu de Naissance:', value: data.placeOfBirth || '-' },
+    { label: 'classe:', value: data.student.class, color: hexToRgbTuple(theme.accent) },
+    { label: 'Matricule:', value: data.student.matricule, color: hexToRgbTuple(theme.accent) },
+    { label: 'Lien de Parenté:', value: data.guardianRelationship || 'Père' },
+    { label: 'Tél du Parent:', value: data.guardianPhone || '-' },
+  ];
+
+  let fy = oy + 23.5;
+  for (const f of fields) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.3);
+    doc.setTextColor(15, 15, 15);
+    doc.text(f.label, ox + 3, fy);
+    const labelW = doc.getTextWidth(f.label);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(...(f.color ?? [15, 15, 15]));
+    doc.text(f.value, ox + 3 + labelW + 1, fy, { maxWidth: CARD_W - 34 - labelW });
+    fy += 3.8;
+  }
+
+  // ── Photo (droite) ──
+  const photoX = ox + CARD_W - 31;
+  const photoY = oy + 21;
+  const photoW = 27;
+  const photoH = 30;
+  doc.setFillColor(255, 255, 255);
+  doc.rect(photoX - 0.7, photoY - 0.7, photoW + 1.4, photoH + 1.4, 'F');
+  if (data.student.photo) {
+    try {
+      doc.addImage(data.student.photo, 'PNG', photoX, photoY, photoW, photoH);
+    } catch {
+      drawPhotoBox(doc, photoX, photoY, photoW, photoH);
+    }
+  } else {
+    drawPhotoBox(doc, photoX, photoY, photoW, photoH);
+  }
+  doc.setDrawColor(20, 20, 20);
+  doc.setLineWidth(0.4);
+  doc.rect(photoX - 0.7, photoY - 0.7, photoW + 1.4, photoH + 1.4, 'S');
+
+  // Année scolaire discrète en bas de photo
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(5.5);
+  doc.setTextColor(20, 20, 20);
+  doc.text(data.academicYear, photoX + photoW / 2, photoY + photoH + 2, { align: 'center' });
+}
+
+function drawIdentiteVerso(doc: jsPDF, data: CardData, ox: number, oy: number): void {
+  const theme = identiteTheme(data);
+  const custom = data.customization ?? {};
+  drawIdentiteBackground(doc, ox, oy, theme);
+
+  // ── Direction : titre + téléphones ──
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.setTextColor(15, 15, 15);
+  doc.text(custom.directorTitle || 'Le Directeur', ox + 4, oy + 7);
+  doc.setFontSize(7.5);
+  doc.text(custom.directorPhones || data.school.phone || '', ox + 4, oy + 12.5, { maxWidth: 50 });
+
+  // ── Logo à droite ──
+  if (data.school.logo) {
+    try {
+      doc.addImage(data.school.logo, 'PNG', ox + CARD_W - 22, oy + 3, 16, 16);
+    } catch { /* skip */ }
+  }
+
+  // ── Cachet / signature à gauche ──
+  if (data.school.stamp) {
+    try {
+      doc.addImage(data.school.stamp, 'PNG', ox + 6, oy + 15, 15, 15);
+    } catch { /* skip */ }
+  } else {
+    doc.setDrawColor(120, 60, 140);
+    doc.setLineWidth(0.3);
+    doc.circle(ox + 13, oy + 22, 7, 'S');
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(4.5);
+    doc.setTextColor(120, 60, 140);
+    doc.text('Cachet & signature', ox + 13, oy + 31, { align: 'center' });
+  }
+
+  // ── Type d'établissement ──
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(13);
+  doc.setTextColor(theme.title);
+  doc.text(custom.schoolTypeLabel || 'Collège', ox + CARD_W / 2, oy + 22, { align: 'center' });
+
+  // ── Année scolaire ──
+  doc.setFontSize(10);
+  doc.setTextColor(theme.accent);
+  doc.text(`Année Scolaire: ${data.academicYear}`, ox + CARD_W / 2, oy + 29.5, { align: 'center' });
+
+  // ── Adresse / BP ──
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.5);
+  doc.setTextColor(15, 15, 15);
+  const quartier = custom.quartier ?? data.school.address ?? '';
+  doc.text(quartier, ox + CARD_W / 2, oy + 35.5, { align: 'center', maxWidth: CARD_W - 20 });
+  if (custom.bp) {
+    doc.text(`BP:${custom.bp}`, ox + CARD_W / 2, oy + 40, { align: 'center' });
+  }
+
+  // ── Mention de validité (FR + AR optionnel) ──
+  const validityFr = custom.validityFr ??
+    "Cette carte signée et cachetée est valable pour une Année scolaire et ne peut être utilisée que par l'élève.";
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(5.2);
+  doc.setTextColor(20, 20, 20);
+  doc.text(validityFr, ox + CARD_W / 2, oy + CARD_H - 9.5, {
+    align: 'center',
+    maxWidth: CARD_W - 10,
+  });
+
+  if (custom.validityAr) {
+    const arPng = complexTextToDataUrl(custom.validityAr, 22, '#111111', 'bold');
+    if (arPng) {
+      try {
+        const w = CARD_W - 14;
+        const h = 3.6;
+        doc.addImage(arPng, 'PNG', ox + 7, oy + CARD_H - 5.2, w, h);
+      } catch { /* skip */ }
+    }
+  }
+}
+
+function hexToRgbTuple(hex: string): [number, number, number] {
+  const h = hex.replace('#', '');
+  return [
+    parseInt(h.substring(0, 2), 16) || 0,
+    parseInt(h.substring(2, 4), 16) || 0,
+    parseInt(h.substring(4, 6), 16) || 0,
+  ];
 }
 
 // ── 1. MODERNE MODEL ────────────────────────────────────────────────────────
@@ -421,7 +736,13 @@ export async function generateAccessCardPdf(data: CardData): Promise<Buffer | nu
       orientation: 'landscape',
     });
 
-    await drawCardOnDoc(doc, data, 0, 0, data.model || 'moderne');
+    if ((data.model || 'moderne') === 'identite') {
+      drawIdentiteRecto(doc, data, 0, 0);
+      doc.addPage();
+      drawIdentiteVerso(doc, data, 0, 0);
+    } else {
+      await drawCardOnDoc(doc, data, 0, 0, data.model || 'moderne');
+    }
 
     const arrayBuffer = doc.output('arraybuffer');
     return Buffer.from(arrayBuffer);
@@ -431,9 +752,23 @@ export async function generateAccessCardPdf(data: CardData): Promise<Buffer | nu
   }
 }
 
-/**
- * Generate multiple cards arranged on A4 pages (8 cards per page: 2 columns x 4 rows)
- */
+const CARDS_PER_PAGE = 8;
+
+/** Position dans la grille A4 (2 colonnes x 4 lignes). */
+function batchCardPosition(index: number): { posX: number; posY: number } {
+  const marginX = 14;
+  const marginY = 12;
+  const gapX = 10;
+  const gapY = 8;
+  const pageIndex = index % CARDS_PER_PAGE;
+  const col = pageIndex % 2;
+  const row = Math.floor(pageIndex / 2);
+  return {
+    posX: marginX + col * (CARD_W + gapX),
+    posY: marginY + row * (CARD_H + gapY),
+  };
+}
+
 export async function generateBatchCardsPdf(
   cardsData: CardData[],
   model: CardModel = 'moderne'
@@ -445,25 +780,31 @@ export async function generateBatchCardsPdf(
       orientation: 'portrait',
     });
 
-    const marginX = 14;
-    const marginY = 12;
-    const gapX = 10;
-    const gapY = 8;
-    const cardsPerPage = 8;
-
-    for (let i = 0; i < cardsData.length; i++) {
-      if (i > 0 && i % cardsPerPage === 0) {
-        doc.addPage();
+    if (model === 'identite') {
+      // Page(s) rectos, puis pages versos aux mêmes positions (impression recto-verso alignée)
+      for (let i = 0; i < cardsData.length; i++) {
+        if (i > 0 && i % CARDS_PER_PAGE === 0) doc.addPage();
+        const { posX, posY } = batchCardPosition(i);
+        drawIdentiteRecto(doc, cardsData[i], posX, posY);
       }
-
-      const pageIndex = i % cardsPerPage;
-      const col = pageIndex % 2;
-      const row = Math.floor(pageIndex / 2);
-
-      const posX = marginX + col * (CARD_W + gapX);
-      const posY = marginY + row * (CARD_H + gapY);
-
-      await drawCardOnDoc(doc, cardsData[i], posX, posY, model);
+      const versoPages = Math.ceil(cardsData.length / CARDS_PER_PAGE);
+      for (let p = 0; p < versoPages; p++) {
+        doc.addPage();
+        const start = p * CARDS_PER_PAGE;
+        const end = Math.min(start + CARDS_PER_PAGE, cardsData.length);
+        for (let i = start; i < end; i++) {
+          const { posX, posY } = batchCardPosition(i);
+          drawIdentiteVerso(doc, cardsData[i], posX, posY);
+        }
+      }
+    } else {
+      for (let i = 0; i < cardsData.length; i++) {
+        if (i > 0 && i % CARDS_PER_PAGE === 0) {
+          doc.addPage();
+        }
+        const { posX, posY } = batchCardPosition(i);
+        await drawCardOnDoc(doc, cardsData[i], posX, posY, model);
+      }
     }
 
     const arrayBuffer = doc.output('arraybuffer');

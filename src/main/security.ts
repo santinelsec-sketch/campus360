@@ -25,41 +25,6 @@ export function generateToken(): string {
 /**
  * Generates a cryptographically secure 6-digit verification code.
  */
-export function generateVerificationCode(): string {
-  return crypto.randomInt(100000, 1000000).toString();
-}
-
-/**
- * Hashes a 6-digit verification code using SHA-256 for secure database storage.
- */
-export function hashVerificationCode(code: string): string {
-  return crypto.createHash('sha256').update(code.trim()).digest('hex');
-}
-
-/**
- * Safely verifies a candidate code against the stored hash (or legacy plaintext).
- */
-export function verifyVerificationCode(inputCode: string, storedHashOrPlain: string): boolean {
-  if (!inputCode || !storedHashOrPlain) return false;
-  const trimmed = inputCode.trim();
-
-  // If stored as 64-char SHA-256 hash
-  if (storedHashOrPlain.length === 64) {
-    const inputHash = hashVerificationCode(trimmed);
-    try {
-      return crypto.timingSafeEqual(
-        Buffer.from(inputHash, 'hex'),
-        Buffer.from(storedHashOrPlain, 'hex'),
-      );
-    } catch {
-      return false;
-    }
-  }
-
-  // Legacy fallback if previously stored in plain text
-  return trimmed === storedHashOrPlain;
-}
-
 export function sanitizeString(input: string): string {
   return input.replace(/[<>"'&]/g, (match) => ({
     '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '&': '&amp;',

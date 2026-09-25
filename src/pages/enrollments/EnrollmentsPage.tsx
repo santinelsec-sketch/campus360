@@ -93,28 +93,13 @@ export const EnrollmentsPage: React.FC<EnrollmentsPageProps> = () => {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [enrollRows, classRows, studentRows, yearRows] = await Promise.all([
-        window.campusAPI?.db?.all(
-          `SELECT e.*, s.last_name || ' ' || s.first_name AS student_name,
-           c.name AS class_name, ay.year AS academic_year
-           FROM enrollments e
-           JOIN students s ON s.id = e.student_id
-           JOIN classes c ON c.id = e.class_id
-           JOIN academic_years ay ON ay.id = e.academic_year_id
-           ORDER BY e.created_at DESC`
-        ) as Promise<EnrollmentRecord[]> | undefined,
-        window.campusAPI?.db?.all(
-          `SELECT id, name FROM classes ORDER BY name`
-        ) as Promise<ClassOption[]> | undefined,
-        window.campusAPI?.db?.all(
-          `SELECT id, last_name || ' ' || first_name AS label
-           FROM students WHERE status = 'active'
-           ORDER BY last_name, first_name`
-        ) as Promise<StudentOption[]> | undefined,
-        window.campusAPI?.db?.all(
-          `SELECT id, year FROM academic_years ORDER BY year DESC`
-        ) as Promise<AcademicYearOption[]> | undefined,
-      ]);
+      const bootstrap = await window.campusAPI?.enrollment?.bootstrap() as {
+        enrollments: EnrollmentRecord[]; classes: ClassOption[]; students: StudentOption[]; academicYears: AcademicYearOption[];
+      } | undefined;
+      const enrollRows = bootstrap?.enrollments;
+      const classRows = bootstrap?.classes;
+      const studentRows = bootstrap?.students;
+      const yearRows = bootstrap?.academicYears;
 
       setEnrollments(enrollRows ?? []);
       setClasses(classRows ?? []);
@@ -175,19 +160,12 @@ export const EnrollmentsPage: React.FC<EnrollmentsPageProps> = () => {
     }
     setSaving(true);
     try {
-      await window.campusAPI?.enrollment?.create({
-        student_id: form.student_id,
-        class_id: form.class_id,
-        academic_year_id: currentYearId,
-        enrollment_date: form.enrollment_date,
+      await window.campusAPI?.enrollment?.add({
+        studentId: form.student_id,
+        classId: form.class_id,
+        academicYearId: currentYearId,
+        enrollmentDate: form.enrollment_date,
         type: form.type,
-        status: 'active',
-      });
-
-      // Also update student's class_id
-      await window.campusAPI?.student?.update({
-        id: form.student_id,
-        class_id: form.class_id,
       });
 
       showToast('Inscription enregistrée avec succès.', 'success');
@@ -205,15 +183,7 @@ export const EnrollmentsPage: React.FC<EnrollmentsPageProps> = () => {
   const openHistory = async (enrollment: EnrollmentRecord) => {
     setHistoryStudentName(enrollment.student_name);
     try {
-      const rows = (await window.campusAPI?.db?.all(
-        `SELECT e.*, c.name AS class_name, ay.year AS academic_year
-         FROM enrollments e
-         JOIN classes c ON c.id = e.class_id
-         JOIN academic_years ay ON ay.id = e.academic_year_id
-         WHERE e.student_id = ?
-         ORDER BY e.created_at DESC`,
-        [enrollment.student_id]
-      )) as EnrollmentHistory[] ?? [];
+      const rows = await window.campusAPI?.enrollment?.history(enrollment.student_id) as EnrollmentHistory[] ?? [];
       setHistoryData(rows);
     } catch {
       setHistoryData([]);
@@ -230,10 +200,7 @@ export const EnrollmentsPage: React.FC<EnrollmentsPageProps> = () => {
   const handleWithdraw = async () => {
     if (!withdrawingEnrollment) return;
     try {
-      await window.campusAPI?.db?.run(
-        `UPDATE enrollments SET status = 'withdrawn' WHERE id = ?`,
-        [withdrawingEnrollment.id]
-      );
+      await window.campusAPI?.enrollment?.withdraw(withdrawingEnrollment.id);
       showToast('Inscription retirée avec succès.', 'success');
       setShowWithdrawDialog(false);
       setWithdrawingEnrollment(null);
