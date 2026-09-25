@@ -12,7 +12,7 @@
     "preview": "vite preview",
     "electron:dev": "tsc -p tsconfig.electron.json && node scripts/make-electron-cjs.cjs && concurrently \"vite\" \"wait-on http://localhost:5173 && electron .\"",
     "electron:build": "vite build && tsc -p tsconfig.electron.json && node scripts/make-electron-cjs.cjs && electron-builder",
-    "electron:publish": "electron-builder --win --publish always",
+    "electron:publish": "vite build && tsc -p tsconfig.electron.json && node scripts/make-electron-cjs.cjs && electron-builder --win --publish always",
     "typecheck": "tsc --noEmit",
     "server:build": "tsc -p server/tsconfig.json",
     "server:typecheck": "tsc -p server/tsconfig.json --noEmit",
