@@ -20,13 +20,12 @@ export function createRateLimiter(options: RateLimiterOptions = {}) {
   const keyGenerator =
     options.keyGenerator ??
     ((req: Request) => {
-      const forwarded = req.get('x-forwarded-for');
-      if (forwarded) {
-        return forwarded.split(',')[0].trim();
-      }
+      // Utiliser req.ip (géré de manière sûre par Express selon 'trust proxy')
+      // plutôt que d'accepter aveuglément un en-tête X-Forwarded-For falsifiable.
       return req.ip || req.socket?.remoteAddress || 'unknown';
     });
 
+  const maxStoreEntries = 10000;
   const store = new Map<string, RateLimitRecord>();
 
   // Nettoyage régulier de la mémoire toutes les 5 minutes
@@ -50,6 +49,18 @@ export function createRateLimiter(options: RateLimiterOptions = {}) {
     let record = store.get(key);
 
     if (!record || now > record.resetTime) {
+      if (!record && store.size >= maxStoreEntries) {
+        for (const [entryKey, entry] of store.entries()) {
+          if (now > entry.resetTime) {
+            store.delete(entryKey);
+          }
+          if (store.size < maxStoreEntries) break;
+        }
+        if (store.size >= maxStoreEntries) {
+          const oldestKey = store.keys().next().value;
+          if (oldestKey !== undefined) store.delete(oldestKey);
+        }
+      }
       record = {
         count: 1,
         resetTime: now + windowMs,

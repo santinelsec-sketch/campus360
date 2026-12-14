@@ -81,6 +81,18 @@ export function errorHandler(
   res: Response,
   next: NextFunction
 ): void {
+  if (err?.status === 413 || err?.type === 'entity.too.large') {
+    res.status(413).json({
+      success: false,
+      error: {
+        code: 'PAYLOAD_TOO_LARGE',
+        message: 'Le corps de la requête dépasse la taille maximale autorisée.',
+      },
+      timestamp: new Date().toISOString(),
+    });
+    return;
+  }
+
   // Gérer les erreurs de parsing JSON d'Express
   if (err instanceof SyntaxError && 'body' in err && (err as any).status === 400) {
     res.status(400).json({

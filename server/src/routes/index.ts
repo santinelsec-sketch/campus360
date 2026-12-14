@@ -4,6 +4,7 @@ import { healthRouter } from './health';
 import { authRouter } from './auth';
 import { licenseRouter, subscriptionRouter } from './license';
 import { paymentRequestRouter } from './payment-requests';
+import { syncRouter } from './sync';
 
 export const apiRouter = express.Router();
 
@@ -26,5 +27,6 @@ apiRouter.use('/auth', authRouter);
 apiRouter.use('/license', licenseRouter);
 apiRouter.use('/subscription', subscriptionRouter);
 apiRouter.use('/payment-requests', paymentRequestRouter);
+apiRouter.use('/sync', syncRouter);
 // apiRouter.use('/establishments', establishmentsRouter);
 

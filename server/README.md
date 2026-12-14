@@ -8,6 +8,7 @@ This service owns commercial data and never receives the local school SQLite dat
 - Establishments, plans, subscriptions and licenses
 - Payment intents and provider webhooks
 - Resend email delivery
+- Supabase-backed synchronization of school data for the Windows and Android apps
 
 The Electron client should call this service over HTTPS only. `RESEND_API_KEY`, database credentials and payment provider credentials must remain on the server.
 
@@ -23,6 +24,40 @@ LICENSE_SIGNING_KEY_FILE=/run/secrets/campus360-license-signing-key.pem
 ```
 
 Never commit a real `.env` or any value above containing a secret.
+
+## Windows/Android synchronization
+
+The sync API at `POST /api/sync/push` and `POST /api/sync/pull` uses the
+existing Campus360 Supabase project. Configure these variables on the API
+server only:
+
+```env
+NEXT_PUBLIC_SUPABASE_URL=https://your-project.supabase.co
+NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=your_supabase_publishable_key
+SYNC_CURSOR_SECRET=at_least_32_random_characters
+```
+
+The sync API accepts these standard Next.js variable names directly; it also
+supports `SUPABASE_URL` and `SUPABASE_ANON_KEY` as aliases. It checks the
+signed-in user's profile under RLS, and its restricted RPCs recheck `auth.uid()`,
+role, account status, and establishment before accessing data. These routes do
+not need a service-role key.
+
+Keep `SYNC_CURSOR_SECRET` only in the API server's environment; do not put it
+in the Windows installer, Android application, or renderer/preload code.
+Apply [`docs/cloud-sync-migration.sql`](../docs/cloud-sync-migration.sql)
+to a staging Supabase project first. The migration adds change tracking for
+grades and attendance and atomic, tenant-checked RPCs for classes, students,
+and subjects. Review the existing Supabase schema and RLS policies before
+applying it; the API does not deploy migrations automatically.
+
+The Electron app stores local records in SQLite and queues legacy records as
+pending during its migration. Once an authenticated administrator opens the
+updated app, it pushes pending classes, subjects, and students and periodically
+pulls portal grades and attendance. Failed/offline batches remain pending for
+retry. Android must read from the same Supabase project and establishment.
+Keep the desktop runtime's `SYNC_ENABLED` unset or set it to `true`; setting it
+to `false` explicitly disables the automatic sync worker.
 
 ## Database
 

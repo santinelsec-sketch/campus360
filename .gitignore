@@ -64,3 +64,6 @@ yarn.lock
 
 # Dossiers de tests locaux non intégrés
 test/
+!server/test/
+server/test/*
+!server/test/sync-api.test.js
